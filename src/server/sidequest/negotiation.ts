@@ -35,6 +35,7 @@ import {
   createPersonalAgent,
   InvalidScoutOption,
   InvalidScoutRecipient,
+  InvalidScoutReview,
   type Turn,
 } from "./personal-agent";
 import {
@@ -44,7 +45,9 @@ import {
   parseMemoryConstraint,
   type Participant,
 } from "./constraints";
-import { EventAgent } from "./events";
+import { canMoveOutsideCatalog, EventAgent } from "./events";
+import { canOrganize, sharedWindows, specificTimeChange } from "./outing";
+import { type NearbyLookup } from "./nearby-events";
 import { activityLabels } from "./activity-labels";
 import {
   discoveryScope,
@@ -92,6 +95,7 @@ export class NegotiationService {
     private memory: MemoryService,
     private limits: Limits = defaultLimits,
     private checkpointer?: BaseCheckpointSaver,
+    private nearbyLookup?: NearbyLookup,
   ) {
     this.personal = createPersonalAgent(db, model, memory);
   }
@@ -131,6 +135,16 @@ export class NegotiationService {
         "PRECONDITION_FAILED",
         "All participants need profiles",
       );
+    const friendships = await store
+      .select()
+      .from(s.friendships)
+      .where(
+        and(
+          eq(s.friendships.accepted, true),
+          inArray(s.friendships.firstId, ids),
+          inArray(s.friendships.secondId, ids),
+        ),
+      );
     const windows = await store
       .select()
       .from(s.availability)
@@ -155,6 +169,13 @@ export class NegotiationService {
     return ids.map((userId) => ({
       ...profiles.find((p) => p.userId === userId)!,
       userId,
+      friendIds: friendships.flatMap((friendship) =>
+        friendship.firstId === userId
+          ? [friendship.secondId]
+          : friendship.secondId === userId
+            ? [friendship.firstId]
+            : [],
+      ),
       session: overrides[userId] ?? {},
       windows: windows
         .filter((w) => w.userId === userId)
@@ -239,6 +260,11 @@ export class NegotiationService {
           throw new DomainError(
             "PRECONDITION_FAILED",
             "Create your profile first",
+          );
+        if (!own.discoverable || !own.sharing)
+          throw new DomainError(
+            "PRECONDITION_FAILED",
+            "Automatic matching needs a discoverable profile with Scout sharing enabled. You can choose a friend to plan privately.",
           );
         const candidates = await tx
           .select()
@@ -345,15 +371,21 @@ export class NegotiationService {
                 }),
               ),
             }));
-            const options = eventAgent.optionsFor(catalog, partial, {
+            const preliminary = {
               ...quest.constraints,
               minGroup: undefined,
-            });
-            if (!options.length) continue;
+            };
+            if (
+              !eventAgent.optionsFor(catalog, partial, preliminary).length &&
+              !canOrganize(partial, preliminary)
+            )
+              continue;
             group.push(candidate);
             if (
               group.length >= minGroup &&
-              eventAgent.optionsFor(catalog, group, quest.constraints).length
+              (eventAgent.optionsFor(catalog, group, quest.constraints)
+                .length ||
+                canOrganize(group, quest.constraints))
             ) {
               ids = group.map((member) => member.userId);
             }
@@ -364,12 +396,16 @@ export class NegotiationService {
           throw new DomainError(
             "PRECONDITION_FAILED",
             minGroup > 2
-              ? `No eligible group of at least ${minGroup} people has a compatible upcoming activity. Try a different time.`
-              : "No eligible match has a compatible upcoming activity. Try a different time or check discovery in Settings.",
+              ? `No eligible group of at least ${minGroup} people has a compatible upcoming time. Try a different time.`
+              : "No eligible match has a compatible upcoming time. Try a different time or check discovery in Settings.",
           );
         }
       }
       ids = [...new Set(ids)];
+      for (const memberId of [...ids].sort()) {
+        await lock(tx, `profile:${memberId}`);
+        await lock(tx, `memory:${memberId}`);
+      }
       checkContacts(
         await this.participants(ids, {}, tx),
         quest.constraints.excludedUsers,
@@ -528,6 +564,10 @@ export class NegotiationService {
         priorProposal && revisionInstruction
           ? relativeTimeChange(revisionInstruction)
           : undefined;
+      const requestedStart =
+        !proposal && revisionInstruction
+          ? specificTimeChange(revisionInstruction, priorProposal?.plan.start)
+          : undefined;
       const decisions = proposal
         ? await this.db
             .select()
@@ -585,7 +625,7 @@ export class NegotiationService {
             .where(eq(s.negotiations.id, id));
           return true;
         });
-      if (!(await reserveCall())) {
+      if (!requestedStart && !(await reserveCall())) {
         const fresh = await this.load(id);
         if (fresh.n.turn === n.turn && !fresh.n.pendingAction)
           return this.fail(id, n.turn, "RESOURCE_BUDGET_EXHAUSTED");
@@ -594,25 +634,51 @@ export class NegotiationService {
       let stage = "prepare_context";
       try {
         const proposedHashes = new Set(proposals.map((p) => p.hash));
-        const options = await new EventAgent(this.db, this.model).options(
-          members,
-          quest.constraints,
-          Boolean(proposal ?? move),
-          move ? priorProposal?.plan.activityId : undefined,
-          {
-            query: revisionInstruction ?? quest.intent,
-            acceptPlan: (plan) => {
-              if (proposedHashes.has(proposalHash(plan))) return false;
-              if (!move || !priorProposal) return true;
-              return (
-                plan.activityId === priorProposal.plan.activityId &&
-                (move === "later"
-                  ? plan.start > priorProposal.plan.start
-                  : plan.start < priorProposal.plan.start)
-              );
-            },
-          },
-        );
+        const eventAgent = new EventAgent(this.db, this.model);
+        const priorActivity =
+          move && priorProposal
+            ? await eventAgent.activityFor(conversation.id, priorProposal.plan)
+            : undefined;
+        const options = requestedStart
+          ? []
+          : await eventAgent.options(
+              members,
+              quest.constraints,
+              Boolean(proposal ?? move),
+              move ? priorProposal?.plan.activityId : undefined,
+              {
+                query: revisionInstruction ?? quest.intent,
+                acceptPlan: (plan) => {
+                  if (proposedHashes.has(proposalHash(plan))) return false;
+                  if (!move || !priorProposal) return true;
+                  return (
+                    plan.activityId === priorProposal.plan.activityId &&
+                    (move === "later"
+                      ? plan.start > priorProposal.plan.start
+                      : plan.start < priorProposal.plan.start)
+                  );
+                },
+              },
+            );
+        if (requestedStart && priorProposal) {
+          try {
+            const plan = await eventAgent.moveOuting(
+              conversation.id,
+              priorProposal.plan,
+              requestedStart,
+              members,
+              quest.constraints,
+            );
+            const activity = await eventAgent.activityFor(
+              conversation.id,
+              plan,
+            );
+            if (activity && !proposedHashes.has(proposalHash(plan)))
+              options.push({ activity, plan });
+          } catch (error) {
+            if (!(error instanceof DomainError)) throw error;
+          }
+        }
         const [advice] = await this.db
           .select()
           .from(s.negotiationEvents)
@@ -649,6 +715,13 @@ export class NegotiationService {
           proposal: proposal ?? null,
           constraints: members.find((p) => p.userId === actor),
           options,
+          sharedTimes: sharedWindows(members, quest.constraints).slice(0, 12),
+          planning: {
+            members,
+            constraints: quest.constraints,
+            previous: priorProposal?.plan,
+            direction: !proposal ? move : undefined,
+          },
           eventAdvice: advice?.detail ?? null,
         };
         const askHuman = (content: string) => ({
@@ -661,6 +734,8 @@ export class NegotiationService {
         const generateAction = async (turn: Turn) => {
           try {
             const { action } = await this.personal.invoke({ input: turn });
+            if (action.plan && proposedHashes.has(proposalHash(action.plan)))
+              return { retryOptionSelection: true } as const;
             if (isRepeatedMessage(messages, actor, action))
               return { retryRepeatedMessage: true } as const;
             return { action } as const;
@@ -669,6 +744,8 @@ export class NegotiationService {
               return { retryOptionSelection: true } as const;
             if (error instanceof InvalidScoutRecipient)
               return { retryRecipientSelection: true } as const;
+            if (error instanceof InvalidScoutReview)
+              return { retryReview: true } as const;
             throw error;
           }
         };
@@ -680,7 +757,9 @@ export class NegotiationService {
               ? "scout_option_unresolved"
               : result.retryRecipientSelection
                 ? "scout_recipient_unresolved"
-                : "scout_message_repeated",
+                : result.retryReview
+                  ? "scout_review_unresolved"
+                  : "scout_message_repeated",
             { negotiationId: id, turn: n.turn },
           );
           if (await reserveCall()) {
@@ -693,8 +772,27 @@ export class NegotiationService {
         };
         const started = Date.now();
         stage = "choose_action";
-        const action =
-          move && !options.length && !proposal
+        const action = requestedStart
+          ? options[0]
+            ? {
+                type: "PROPOSE" as const,
+                focus: "TIME" as const,
+                recipientId: conversation.participants.find(
+                  (member) => member !== actor,
+                )!,
+                content:
+                  "My user asked for a different time. Could everyone make the updated slot?",
+                plan: options[0].plan,
+                proposalHash: null,
+              }
+            : askHuman(
+                "I couldn’t move the same activity to that time for everyone. Would a different time or activity work?",
+              )
+          : move &&
+              !options.length &&
+              !proposal &&
+              !priorProposal?.plan.outing &&
+              !(priorActivity && canMoveOutsideCatalog(priorActivity))
             ? askHuman(
                 `I couldn’t find an ${move === "later" ? "available later" : "available earlier"} time for everyone. Would a different day or activity work?`,
               )
@@ -710,6 +808,9 @@ export class NegotiationService {
           action: actionSchema.parse(action),
           turn: n.turn,
           incomingMessageId: incoming?.id,
+          ...(requestedStart && action.type === "PROPOSE"
+            ? { requesterChoseExactTime: true }
+            : {}),
         };
         stage = "save_action";
         await this.db.transaction(async (tx) => {
@@ -764,6 +865,8 @@ export class NegotiationService {
           members,
           quest.constraints,
           pending.action.content,
+          this.nearbyLookup,
+          quest.intent,
         );
       }
       await this.execute(id, pending, advice);
@@ -828,16 +931,18 @@ export class NegotiationService {
       let hash = action.proposalHash;
       let status: typeof n.status = "NEGOTIATING";
       let round = n.round;
+      const eventAgent = new EventAgent(tx, this.model);
+      let changes: string[] | undefined;
       if (action.type === "PROPOSE" || action.type === "COUNTER") {
         if (!action.plan)
           throw new DomainError(
             "BAD_REQUEST",
             "Proposal requires a typed plan",
           );
-        const [activity] = await tx
-          .select()
-          .from(s.activities)
-          .where(eq(s.activities.id, action.plan.activityId));
+        const activity = await eventAgent.activityFor(
+          conversation.id,
+          action.plan,
+        );
         if (!activity)
           throw new DomainError("BAD_REQUEST", "Unknown catalog activity");
         validatePlan(action.plan, activity, members, quest.constraints);
@@ -851,6 +956,23 @@ export class NegotiationService {
             "PRECONDITION_FAILED",
             "Repeated identical proposal",
           );
+        const latest = previous.find((p) => p.version === n.round);
+        if (latest) {
+          changes = [
+            ...(latest.activitySnapshot.title !== activityLabels(activity).title
+              ? ["activity"]
+              : []),
+            ...(latest.activitySnapshot.location !==
+            activityLabels(activity).location
+              ? ["location"]
+              : []),
+            ...(latest.plan.start !== action.plan.start ||
+            latest.plan.end !== action.plan.end
+              ? ["time"]
+              : []),
+            ...(latest.activitySnapshot.cost !== activity.cost ? ["cost"] : []),
+          ];
+        }
         round++;
         if (round > this.limits.rounds)
           throw new DomainError(
@@ -871,6 +993,7 @@ export class NegotiationService {
               tags: activity.tags,
               start: activity.start.toISOString(),
               end: activity.end.toISOString(),
+              ...(action.plan.outing ? { selfOrganized: true } : {}),
             },
           })
           .returning();
@@ -879,12 +1002,17 @@ export class NegotiationService {
           conversation.participants.map((userId) => ({
             proposalId: activeId!,
             userId,
+            agentAccepted:
+              pending.requesterChoseExactTime === true && userId === actor,
           })),
         );
         await this.event(tx, id, "PROPOSAL_CREATED", {
           proposalId: activeId,
           version: round,
           hash,
+          ...(pending.requesterChoseExactTime
+            ? { requesterAgentAccepted: actor }
+            : {}),
         });
       } else if (action.type === "ACCEPT") {
         const [proposal] = activeId
@@ -898,10 +1026,10 @@ export class NegotiationService {
             "CONFLICT",
             "Acceptance refers to stale proposal",
           );
-        const [activity] = await tx
-          .select()
-          .from(s.activities)
-          .where(eq(s.activities.id, proposal.plan.activityId));
+        const activity = await eventAgent.activityFor(
+          conversation.id,
+          proposal.plan,
+        );
         if (!activity)
           throw new DomainError("BAD_REQUEST", "Activity no longer available");
         validatePlan(proposal.plan, activity, members, quest.constraints);
@@ -971,12 +1099,8 @@ export class NegotiationService {
           actor !== quest.ownerId &&
           remaining.length >= 2 &&
           n.round < this.limits.rounds &&
-          (
-            await new EventAgent(tx, this.model).options(
-              remaining,
-              quest.constraints,
-            )
-          ).length
+          (canOrganize(remaining, quest.constraints) ||
+            (await eventAgent.options(remaining, quest.constraints)).length)
         ) {
           const participants = remaining.map((member) => member.userId);
           await tx
@@ -996,7 +1120,11 @@ export class NegotiationService {
         } else status = "FAILED";
       } else if (action.type === "END") status = "FAILED";
       if (action.type === "CONSULT_EVENTS")
-        await this.event(tx, id, "EVENT_OPTIONS", { result: advice });
+        await this.event(tx, id, "EVENT_OPTIONS", {
+          result: advice,
+          actor,
+          turn: n.turn,
+        });
       else if (!internal) {
         const messageType =
           action.type as typeof s.agentMessages.$inferInsert.type;
@@ -1005,6 +1133,10 @@ export class NegotiationService {
           recipientId: action.recipientId!,
           type: messageType,
           content: action.content,
+          payload:
+            action.focus || changes
+              ? { focus: action.focus, changes }
+              : undefined,
           proposalId: activeId,
           proposalHash: hash,
           turn: n.turn,
@@ -1141,10 +1273,10 @@ export class NegotiationService {
         n.constraints,
         tx,
       );
-      const [activity] = await tx
-        .select()
-        .from(s.activities)
-        .where(eq(s.activities.id, proposal.plan.activityId));
+      const activity = await new EventAgent(tx, this.model).activityFor(
+        conversation.id,
+        proposal.plan,
+      );
       if (!activity) throw new DomainError("CONFLICT", "Activity unavailable");
       if (
         n.status === "AWAITING_APPROVAL" &&
@@ -1224,7 +1356,7 @@ export class NegotiationService {
           conversation.participants.map((userId) => ({
             userId,
             kind: "PLAN_APPROVED",
-            summary: `Approved catalog activity ${proposal.plan.activityId} for ${proposal.plan.start}; this records approval, not attendance.`,
+            summary: `Approved ${proposal.activitySnapshot.title} for ${proposal.plan.start}; this records approval, not attendance.`,
           })),
         );
       return result!;

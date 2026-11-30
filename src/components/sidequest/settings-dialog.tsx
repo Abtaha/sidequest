@@ -92,7 +92,6 @@ function SettingsForm({
             openDiscovery,
             sharing,
             circle,
-            blockedUsers: profile.blockedUsers,
             constraints: {
               ...profile.constraints,
               maxCost: maxCost === "" ? undefined : Number(maxCost),
@@ -120,7 +119,13 @@ function SettingsForm({
           checked={discoverable}
           onChange={(event) => setDiscoverable(event.target.checked)}
         />{" "}
-        Let other people discover my Scout
+        <span>
+          Let me be found
+          <span className="mt-1 block text-xs text-slate-600">
+            Turn this off to make your profile private. Existing friends can
+            still find you in their friends list.
+          </span>
+        </span>
       </label>
       <label className="flex gap-3 rounded-xl bg-[#f4f5f1] p-4 text-sm">
         <input

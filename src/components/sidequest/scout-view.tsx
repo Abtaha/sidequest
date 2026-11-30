@@ -9,6 +9,12 @@ import { localDateValue } from "@/lib/sidequest-data";
 import { PageHeading } from "./shared";
 import type { View } from "./types";
 import { ScoutPlanCard } from "./scout-plan-card";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import {
+  FriendsPanel,
+  readFriendCommand,
+  type FriendCommand,
+} from "./friends-panel";
 type MemoryRecord = RouterOutputs["memory"]["list"][number];
 export function ScoutView({
   userId,
@@ -70,6 +76,9 @@ export function ScoutView({
   const revisionNegotiationId =
     editingPlan === planId ? editingPlan : undefined;
   const [retryQuestId, setRetryQuestId] = React.useState<string>();
+  const [friendsDialog, setFriendsDialog] = React.useState<{
+    command?: FriendCommand;
+  }>();
   async function startPlan(questId: string, chatId = conversationId) {
     setPlanning(true);
     setError("");
@@ -93,6 +102,15 @@ export function ScoutView({
     remove = api.memory.delete.useMutation();
   async function sendMessage(content = draft) {
     if (!content.trim() || send.isPending || planning) return;
+    const command = !revisionNegotiationId
+      ? readFriendCommand(content)
+      : undefined;
+    if (command) {
+      setFriendsDialog({ command });
+      setDraft("");
+      setError("");
+      return;
+    }
     if (
       retry.current?.content !== content ||
       retry.current.conversationId !== conversationId ||
@@ -152,6 +170,32 @@ export function ScoutView({
         title="Talk it through with Scout"
         copy="Share context, update a preference, or think through a plan. Your private memory persists across conversations."
       />
+      <Button
+        design
+        type="button"
+        onClick={() => setFriendsDialog({})}
+        className="mt-4 rounded-xl border border-[#d8ddd5] bg-white px-4 py-2 text-sm font-semibold text-[#315c3e]"
+      >
+        Manage friends
+      </Button>
+      {friendsDialog && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setFriendsDialog(undefined);
+          }}
+        >
+          <DialogContent
+            design
+            className="top-1/2 left-1/2 max-h-[85vh] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[24px] bg-[#fbfcf8] p-6"
+          >
+            <DialogTitle className="text-xl font-semibold">
+              Manage friends
+            </DialogTitle>
+            <FriendsPanel command={friendsDialog.command} />
+          </DialogContent>
+        </Dialog>
+      )}
       {(error.length > 0 ||
         conversations.isError ||
         conversation.isError ||

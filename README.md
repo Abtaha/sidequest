@@ -76,6 +76,8 @@ Real models can reject, request clarification, exhaust limits or fail validation
 
 ## Backend modules
 
+See [Negotiation design](NEGOTIATION.md) for the Scout and Event Agent workflow, decision schemas, approval rules, and runtime prompts.
+
 - `src/server/db/`: unchanged auth definitions in `auth-schema.ts`; domain tables in `sidequest-schema.ts`; combined exports in `schema.ts`.
 - `src/server/sidequest/scout.ts`: owned conversations, persisted messages, synchronous extraction before reply, retry keys.
 - `memory.ts`: structured extraction → semantic-key reconciliation → durable records/revisions; contextual full-text retrieval and independent paginated human review.

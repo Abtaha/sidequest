@@ -9,6 +9,14 @@ import { checkContacts } from "@/server/sidequest/constraints";
 import { discoveryScope } from "@/server/sidequest/discovery";
 import { lock } from "@/server/sidequest/storage";
 import { activityLabels } from "@/server/sidequest/activity-labels";
+import { nearbyResultsSchema } from "@/server/sidequest/nearby-events";
+import {
+  applyProfilePrivacy,
+  changeFriendship,
+  connections,
+  friendActions,
+  friendDirectory,
+} from "@/server/sidequest/friends";
 // Domain errors carry public-safe messages. Database/provider details never reach clients.
 const p = protectedProcedure.use(async ({ next }) => {
   const result = await next();
@@ -198,6 +206,7 @@ export const profileRouter = createTRPCRouter({
               updatedAt: new Date(),
             },
           });
+        await applyProfilePrivacy(tx, userId, input.optIn);
         await tx
           .delete(s.availability)
           .where(eq(s.availability.userId, userId));
@@ -287,7 +296,7 @@ export const profileRouter = createTRPCRouter({
         openDiscovery: z.boolean().optional(),
         sharing: z.boolean(),
         circle: z.string().min(1).max(80),
-        blockedUsers: z.array(z.string().max(100)).max(100),
+        blockedUsers: z.array(z.string().min(1).max(100)).max(100).optional(),
         constraints: constraintsSchema,
       }),
     )
@@ -302,6 +311,12 @@ export const profileRouter = createTRPCRouter({
             set: { ...input, updatedAt: new Date() },
           })
           .returning();
+        await applyProfilePrivacy(
+          tx,
+          ctx.session.user.id,
+          input.discoverable,
+          input.blockedUsers,
+        );
         return profile!;
       });
     }),
@@ -498,6 +513,26 @@ export const sidequestRouter = createTRPCRouter({
       participantNames: participants,
       proposals: proposals.map(publicProposal),
       approvals,
+      nearby: (() => {
+        const search = events.find((e) => e.type === "EVENT_OPTIONS");
+        const result = search?.detail.result;
+        if (!result || typeof result !== "object" || !("nearby" in result))
+          return null;
+        const nearby = nearbyResultsSchema.safeParse(result.nearby);
+        if (!nearby.success) return null;
+        const topics =
+          "topics" in result
+            ? z.array(z.string()).safeParse(result.topics)
+            : null;
+        return {
+          ...nearby.data,
+          topics: topics?.success ? topics.data : [],
+          requestedBy:
+            typeof search?.detail.actor === "string"
+              ? search.detail.actor
+              : null,
+        };
+      })(),
       events: events.filter(
         (e) =>
           (e.type !== "REVISION_REQUESTED" ||
@@ -577,6 +612,27 @@ export const activityRouter = createTRPCRouter({
   }),
 });
 export const peopleRouter = createTRPCRouter({
+  connections: p.query(({ ctx }) => connections(ctx.db, ctx.session.user.id)),
+  directory: p
+    .input(z.object({ query: z.string().trim().max(100).default("") }))
+    .query(({ ctx, input }) =>
+      friendDirectory(ctx.db, ctx.session.user.id, input.query),
+    ),
+  changeConnection: p
+    .input(
+      z.object({
+        personId: z.string().min(1).max(100),
+        action: z.enum(friendActions),
+      }),
+    )
+    .mutation(({ ctx, input }) =>
+      changeFriendship(
+        ctx.db,
+        ctx.session.user.id,
+        input.personId,
+        input.action,
+      ),
+    ),
   list: p.query(async ({ ctx }) => {
     const [own] = await ctx.db
       .select()
@@ -587,8 +643,6 @@ export const peopleRouter = createTRPCRouter({
       .select({
         id: s.user.id,
         name: s.user.name,
-        blocked: s.profiles.blockedUsers,
-        constraints: s.profiles.constraints,
       })
       .from(s.profiles)
       .innerJoin(s.user, eq(s.user.id, s.profiles.userId))
@@ -601,13 +655,16 @@ export const peopleRouter = createTRPCRouter({
         ),
       )
       .limit(100);
-    const service = services().negotiation;
+    if (!candidates.length) return [];
+    const members = await services().negotiation.participants(
+      [own.userId, ...candidates.map((person) => person.id)],
+      {},
+    );
+    const byId = new Map(members.map((person) => [person.userId, person]));
     const visible: { id: string; name: string }[] = [];
     for (const candidate of candidates) {
       try {
-        checkContacts(
-          await service.participants([own.userId, candidate.id], {}),
-        );
+        checkContacts([byId.get(own.userId)!, byId.get(candidate.id)!]);
         visible.push({ id: candidate.id, name: candidate.name });
       } catch {
         /* Bilateral exclusions also cover learned hard boundaries. */

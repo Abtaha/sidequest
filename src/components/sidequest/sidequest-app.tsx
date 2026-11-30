@@ -364,11 +364,9 @@ export default function SideQuestApp({
           <PeopleView
             people={people}
             busy={pending}
-            invited={[]}
-            onInvite={(id) => {
-              const person = people.find((p) => p.id === id);
+            onInvite={(id, name) => {
               void coordinate(
-                `Find a relaxed activity with ${person?.name ?? "this person"} that fits our preferences and availability.`,
+                `Find a relaxed activity with ${name} that fits our preferences and availability.`,
                 [id],
               );
             }}

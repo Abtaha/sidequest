@@ -64,9 +64,119 @@ it("requires a server session for every user-scoped router", async () => {
     () => api.profile.get(),
     () => api.memory.list(),
     () => api.scout.listConversations(),
+    () => api.people.connections(),
+    () => api.people.directory({}),
     () => api.sidequest.list(),
   ])
     await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+});
+it("keeps friendship mutual, hides private profiles and cuts off blocked Scout contact", async () => {
+  const { user } = await import("../src/server/db/schema");
+  const ids = ["friend-test-alex", "friend-test-bailey", "friend-test-casey"];
+  await f.db.insert(user).values(
+    ids.map((id) => ({
+      id,
+      name: id,
+      email: `${id}@example.invalid`,
+      emailVerified: false,
+    })),
+  );
+  const [alex, bailey, casey] = ids.map(caller) as [
+    ReturnType<typeof caller>,
+    ReturnType<typeof caller>,
+    ReturnType<typeof caller>,
+  ];
+  const [alexId, baileyId, caseyId] = ids as [string, string, string];
+  const publicProfile = {
+    discoverable: true,
+    openDiscovery: false,
+    sharing: true,
+    circle: "friends-test",
+    constraints: {},
+  };
+  for (const api of [alex, bailey, casey])
+    await api.profile.update(publicProfile);
+  const request = (api: typeof alex, personId: string) =>
+    api.people.changeConnection({ personId, action: "request" });
+  const accept = (api: typeof alex, personId: string) =>
+    api.people.changeConnection({ personId, action: "accept" });
+  const start = async (api: typeof alex, personId: string) => {
+    const quest = await api.sidequest.create({
+      requestId: randomUUID(),
+      intent: "Find a time to go for a walk.",
+      constraints: {},
+    });
+    return api.sidequest.startNegotiation({
+      sidequestId: quest.id,
+      candidateIds: [personId],
+    });
+  };
+  expect(await alex.people.directory({ query: baileyId })).toEqual([
+    { id: baileyId, name: baileyId },
+  ]);
+  await request(alex, baileyId);
+  await request(alex, baileyId);
+  expect((await bailey.people.connections()).incoming).toEqual([
+    { id: alexId, name: alexId },
+  ]);
+  expect((await alex.people.connections()).friends).toEqual([]);
+  await expect(accept(alex, baileyId)).rejects.toMatchObject({
+    code: "NOT_FOUND",
+  });
+  await expect(accept(casey, baileyId)).rejects.toMatchObject({
+    code: "NOT_FOUND",
+  });
+  await accept(bailey, alexId);
+  expect((await alex.people.connections()).friends).toEqual([
+    { id: baileyId, name: baileyId, canPlan: true },
+  ]);
+
+  await request(casey, baileyId);
+  await bailey.profile.update({ ...publicProfile, discoverable: false });
+  expect(await casey.people.directory({ query: baileyId })).toEqual([]);
+  expect((await casey.people.connections()).outgoing).toEqual([]);
+  expect((await bailey.people.connections()).incoming).toEqual([]);
+  expect((await alex.people.connections()).friends).toHaveLength(1);
+  await expect(request(casey, baileyId)).rejects.toMatchObject({
+    code: "NOT_FOUND",
+  });
+  await expect(start(casey, baileyId)).rejects.toThrow(
+    "Private profiles can only plan with existing friends",
+  );
+  const plan = await start(alex, baileyId);
+  await alex.people.changeConnection({ personId: baileyId, action: "block" });
+  expect((await alex.people.connections()).blocked).toEqual([
+    { id: baileyId, name: baileyId },
+  ]);
+  expect((await bailey.people.connections()).friends).toEqual([]);
+  expect(await bailey.people.directory({ query: alexId })).toEqual([]);
+  await alex.profile.update(publicProfile);
+  await expect(request(bailey, alexId)).rejects.toMatchObject({
+    code: "NOT_FOUND",
+  });
+  expect(await alex.sidequest.resumeNegotiation({ id: plan.id })).toMatchObject(
+    {
+      status: "FAILED",
+      failure: "CONTACT_PERMISSION_CHANGED",
+    },
+  );
+  await alex.people.changeConnection({ personId: baileyId, action: "unblock" });
+  expect((await alex.people.connections()).friends).toEqual([]);
+  await request(bailey, alexId);
+  await accept(alex, baileyId);
+  await bailey.people.changeConnection({ personId: alexId, action: "remove" });
+  expect((await alex.people.connections()).friends).toEqual([]);
+  expect((await bailey.people.connections()).friends).toEqual([]);
+
+  await request(bailey, caseyId);
+  await casey.people.changeConnection({
+    personId: baileyId,
+    action: "decline",
+  });
+  expect((await bailey.people.connections()).outgoing).toEqual([]);
+  await request(bailey, caseyId);
+  await bailey.people.changeConnection({ personId: caseyId, action: "cancel" });
+  expect((await casey.people.connections()).incoming).toEqual([]);
 });
 it("derives ownership from session, ignoring an injected client userId", async () => {
   const a = caller(syntheticIds[0]),
@@ -129,13 +239,11 @@ it("persists onboarding choices, source messages and dated availability idempote
     await import("../src/server/db/schema");
   const { eq } = await import("drizzle-orm");
   const id = `onboarding-${randomUUID()}`;
-  await f.db
-    .insert(user)
-    .values({
-      id,
-      name: "Synthetic onboarding user",
-      email: `${id}@example.invalid`,
-    });
+  await f.db.insert(user).values({
+    id,
+    name: "Synthetic onboarding user",
+    email: `${id}@example.invalid`,
+  });
   const api = caller(id),
     input = {
       requestId: randomUUID(),

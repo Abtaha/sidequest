@@ -1,0 +1,287 @@
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { expect, it, vi } from "vitest";
+import * as s from "../src/server/db/schema";
+import { EventAgent } from "../src/server/sidequest/events";
+import { MemoryService } from "../src/server/sidequest/memory";
+import { NegotiationService } from "../src/server/sidequest/negotiation";
+import { type NearbyLookup } from "../src/server/sidequest/nearby-events";
+import { database } from "./database";
+import { QueueModel } from "./scripted-model";
+
+const at = (hour: number) =>
+  `2099-01-03T${String(hour).padStart(2, "0")}:00:00.000Z`;
+const [host, guest] = ["outing-host", "outing-guest"] as const;
+const review = {
+  activity: "FITS",
+  time: "FITS",
+  location: "FITS",
+  cost: "FITS",
+};
+const outing = {
+  title: "Gapcheon riverside walk",
+  location: "Public riverside entrance, Daejeon",
+  kind: "WALK",
+  durationMinutes: 60,
+} as const;
+
+async function scenario(nearby?: NearbyLookup) {
+  const fixture = await database();
+  const { db } = fixture;
+  const model = Object.assign(new QueueModel([]), { structuredReviews: true });
+  const service = new NegotiationService(
+    db,
+    model,
+    new MemoryService(db, model),
+    undefined,
+    undefined,
+    nearby,
+  );
+  try {
+    for (const id of [host, guest]) {
+      await db.insert(s.user).values({
+        id,
+        name: id,
+        email: `${id}@example.invalid`,
+        emailVerified: false,
+      });
+      await db
+        .insert(s.profiles)
+        .values({ userId: id, sharing: true, discoverable: true });
+      await db
+        .insert(s.availability)
+        .values({ userId: id, start: new Date(at(4)), end: new Date(at(11)) });
+      await db.insert(s.userMemories).values({
+        userId: id,
+        key: "interest:music",
+        category: "INTEREST",
+        content: `Enjoys live jazz music. Private note for ${id}.`,
+        scope: "PERSISTENT",
+        confidence: 100,
+        explicit: true,
+      });
+    }
+    const quest = await service.create(host, {
+      requestId: randomUUID(),
+      intent: "Find a relaxed outing in Daejeon",
+      constraints: {},
+    });
+    const n = await service.start(host, quest.id);
+    return { ...fixture, model, service, n };
+  } catch (error) {
+    await fixture.close();
+    throw error;
+  }
+}
+
+it("lets a Scout organize a walk, counter 2 pm with 5 pm, and obtain new exact-version approvals", async () => {
+  const { db, close, service, model, n } = await scenario();
+  try {
+    model.replies.push(
+      {
+        type: "PROPOSE",
+        content: "Let’s take a walk.",
+        focus: "ACTIVITY",
+        review: null,
+        plan: { create: outing, start: at(5) },
+      },
+      {
+        type: "ACCEPT",
+        content: "My user needs a different time.",
+        focus: "TIME",
+        review: { ...review, time: "BLOCKED" },
+      },
+      {
+        type: "COUNTER",
+        content: "My user can go later.",
+        focus: "TIME",
+        review: { ...review, time: "BLOCKED" },
+        plan: { moveTo: at(8) },
+      },
+      {
+        type: "ACCEPT",
+        content: "That time works for my user.",
+        focus: "FIT",
+        review,
+      },
+      {
+        type: "ACCEPT",
+        content: "That works for my user too.",
+        focus: "FIT",
+        review,
+      },
+    );
+    expect((await service.run(host, n.id)).status).toBe("AWAITING_APPROVAL");
+    const versions = (
+      await db
+        .select()
+        .from(s.proposals)
+        .where(eq(s.proposals.negotiationId, n.id))
+    ).sort((a, b) => a.version - b.version);
+    const [original, revised] = versions;
+    expect(versions).toHaveLength(2);
+    expect(original!.plan.start).toBe(at(5));
+    expect(revised!.plan).toMatchObject({
+      start: at(8),
+      end: at(9),
+      outing,
+      activityId: original!.plan.activityId,
+    });
+    expect(revised!.activitySnapshot.selfOrganized).toBe(true);
+    const messages = await db
+      .select()
+      .from(s.agentMessages)
+      .where(eq(s.agentMessages.conversationId, n.conversationId));
+    expect(messages.map((m) => m.type).sort()).toEqual([
+      "ACCEPT",
+      "ACCEPT",
+      "COUNTER",
+      "PROPOSE",
+    ]);
+    expect(messages.find((m) => m.type === "COUNTER")?.payload).toEqual({
+      focus: "TIME",
+      changes: ["time"],
+    });
+    expect(await db.select().from(s.activities)).toHaveLength(0);
+
+    const approve = (actor: string, p: typeof s.proposals.$inferSelect) =>
+      service.approve(actor, {
+        negotiationId: n.id,
+        proposalId: p.id,
+        hash: p.hash,
+        approved: true,
+      });
+    await expect(approve(host, original!)).rejects.toThrow(
+      "not awaiting approval",
+    );
+    expect((await approve(host, revised!)).status).toBe("AWAITING_APPROVAL");
+    expect((await approve(guest, revised!)).status).toBe("CONFIRMED");
+  } finally {
+    await close();
+  }
+});
+
+it("passes shared interest categories to the Event Agent and creates a meetup linked to its returned listing", async () => {
+  const lead = {
+    title: "Daejeon Jazz Concert",
+    url: "https://example.org/concert",
+    date: "2099-01-03",
+    venue: "Daejeon Arts Center",
+  };
+  const lookup = vi
+    .fn<NearbyLookup>()
+    .mockResolvedValue({ status: "searched", leads: [lead] });
+  const { db, close, service, model, n } = await scenario(lookup);
+  try {
+    model.replies.push(
+      {
+        type: "CONSULT_EVENTS",
+        content: "Check for concerts in the city.",
+        focus: "ACTIVITY",
+        review: null,
+      },
+      {
+        type: "PROPOSE",
+        content: "Could we meet outside before the concert?",
+        focus: "ACTIVITY",
+        review: null,
+        plan: { listingIndex: 1 },
+      },
+      { type: "ACCEPT", content: "My user can make it.", focus: "FIT", review },
+      { type: "ACCEPT", content: "Works for my user.", focus: "FIT", review },
+    );
+    expect((await service.run(host, n.id)).status).toBe("AWAITING_APPROVAL");
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(
+      ["live music"],
+      ["2099-01-03", "2099-01-03"],
+    );
+    const [proposal] = await db
+      .select()
+      .from(s.proposals)
+      .where(eq(s.proposals.negotiationId, n.id));
+    expect(proposal?.plan.outing?.reference).toEqual({
+      title: lead.title,
+      url: lead.url,
+      date: lead.date,
+    });
+  } finally {
+    await close();
+  }
+});
+
+it("can move a catalog walk past its original window while preserving fixed organizer times", async () => {
+  const { db, close, service, model, n } = await scenario();
+  try {
+    const base = {
+      location: "Daejeon",
+      description: "Test fixture",
+      cost: 0,
+      capacity: 5,
+      start: new Date(at(5)),
+      end: new Date(at(6)),
+      synthetic: false,
+    };
+    const [walk, concert] = await db
+      .insert(s.activities)
+      .values([
+        {
+          ...base,
+          title: "Arboretum walk",
+          category: "OUTDOOR",
+          tags: ["walking"],
+        },
+        { ...base, title: "Jazz concert", category: "MUSIC", tags: ["music"] },
+      ])
+      .returning();
+    const members = await service.participants([host, guest], {});
+    const agent = new EventAgent(db, model);
+    const [original] = await agent.options(members, {}, false, walk!.id);
+    const [fixed] = await agent.options(members, {}, false, concert!.id);
+    await service.execute(n.id, {
+      turn: 0,
+      actor: host,
+      action: {
+        type: "PROPOSE",
+        recipientId: guest,
+        content: "Arboretum walk",
+        proposalHash: null,
+        plan: original!.plan,
+      },
+    });
+    await service.revise(host, {
+      negotiationId: n.id,
+      requestId: randomUUID(),
+      instruction: "Can we move the walk to 5 pm?",
+      constraints: {},
+    });
+    model.replies.push(
+      { type: "ACCEPT", content: "My user can make it.", focus: "FIT", review },
+      { type: "ACCEPT", content: "Works for my user.", focus: "FIT", review },
+    );
+    expect((await service.run(host, n.id)).status).toBe("AWAITING_APPROVAL");
+    const versions = await db
+      .select()
+      .from(s.proposals)
+      .where(eq(s.proposals.negotiationId, n.id));
+    expect(versions.find((p) => p.version === 2)?.plan).toMatchObject({
+      start: at(8),
+      outing: { title: walk!.title },
+    });
+    await expect(
+      agent.moveOuting(n.conversationId, fixed!.plan, at(8), members, {}),
+    ).rejects.toThrow("listed hours");
+    await expect(
+      agent.moveOuting(n.conversationId, original!.plan, at(11), members, {}),
+    ).rejects.toThrow("availability");
+    expect(
+      (
+        await db
+          .select()
+          .from(s.activities)
+          .where(eq(s.activities.id, walk!.id))
+      )[0]?.end.toISOString(),
+    ).toBe(at(6));
+  } finally {
+    await close();
+  }
+});

@@ -186,6 +186,25 @@ export function NegotiationPanel({
                   {proposal.activitySnapshot.location} · ₩
                   {proposal.activitySnapshot.cost.toLocaleString()}/person
                 </p>
+                {proposal.activitySnapshot.selfOrganized && (
+                  <p className="mt-2 text-sm text-[#627067]">
+                    Group-organized outing · check access to the meeting point.
+                  </p>
+                )}
+                {proposal.plan.outing?.reference && (
+                  <p className="mt-2 text-sm">
+                    Related organizer listing{" "}
+                    <a
+                      className="underline"
+                      href={proposal.plan.outing.reference.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {proposal.plan.outing.reference.title}
+                    </a>{" "}
+                    · {proposal.plan.outing.reference.date}
+                  </p>
+                )}
                 <p className="mt-2 text-sm">
                   With{" "}
                   {proposal.plan.participantIds
@@ -274,9 +293,9 @@ export function NegotiationPanel({
                   />
                 </label>
                 <p className="mt-2 text-xs text-[#627067]">
-                  For a time change, select the exact dated window below. A
-                  revision invalidates prior approvals and everyone approves the
-                  new version again.
+                  For the same day, try “Move the walk to 5 pm.” You can also
+                  select a dated window. Everyone approves the new version
+                  again.
                 </p>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   <label className="text-sm">
@@ -309,6 +328,51 @@ export function NegotiationPanel({
                 </Button>
               </form>
             )}
+            {n.nearby && (
+              <section className="mt-6 rounded-2xl border bg-white p-5">
+                <h2 className="font-semibold">
+                  Nearby listings from Event Scout
+                </h2>
+                {n.nearby.requestedBy && (
+                  <p className="mt-1 text-xs text-[#627067]">
+                    {names.get(n.nearby.requestedBy) ?? "A participant"}’s Scout
+                    asked the Event Agent to look for{" "}
+                    {n.nearby.topics.length
+                      ? n.nearby.topics.join(", ")
+                      : "nearby activities"}
+                    .
+                  </p>
+                )}
+                {n.nearby.leads.length ? (
+                  <>
+                    <p className="mt-1 text-xs text-[#627067]">
+                      Check event times and admission with the organizer.
+                    </p>
+                    <ul className="mt-3 space-y-2 text-sm">
+                      {n.nearby.leads.map((lead) => (
+                        <li key={lead.url}>
+                          <a
+                            className="underline"
+                            href={lead.url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {lead.title}
+                          </a>
+                          {` · ${lead.date} · ${lead.venue}`}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <p className="mt-2 text-sm text-[#627067]">
+                    {n.nearby.status === "unavailable"
+                      ? "Live listings are unavailable. Scouts can still use catalog options or organize an outing."
+                      : "No sourced listings matched the group’s search."}
+                  </p>
+                )}
+              </section>
+            )}
             <section className="mt-6 pb-8">
               <h2 className="font-semibold">Inter-agent transcript</h2>
               <p className="mt-1 text-xs text-[#627067]">
@@ -316,21 +380,53 @@ export function NegotiationPanel({
                 negotiate.
               </p>
               <div role="log" aria-live="polite" className="mt-4 space-y-3">
-                {messages.data?.map((message) => (
-                  <article
-                    key={message.id}
-                    className="rounded-xl bg-[#eef2e8] p-4"
-                  >
-                    <p className="text-xs font-semibold">
-                      {names.get(message.senderId) ?? "Scout"} →{" "}
-                      {names.get(message.recipientId) ?? "Scout"} ·{" "}
-                      {message.type}
-                    </p>
-                    <p className="mt-2 text-sm leading-6 whitespace-pre-wrap">
-                      {message.content}
-                    </p>
-                  </article>
-                ))}
+                {messages.data?.map((message) => {
+                  const changedProposal =
+                    message.type === "PROPOSE" || message.type === "COUNTER"
+                      ? n.proposals.find(
+                          (proposal) => proposal.id === message.proposalId,
+                        )
+                      : undefined;
+                  return (
+                    <article
+                      key={message.id}
+                      className="rounded-xl bg-[#eef2e8] p-4"
+                    >
+                      <p className="text-xs font-semibold">
+                        {names.get(message.senderId) ?? "Scout"} →{" "}
+                        {names.get(message.recipientId) ?? "Scout"} ·{" "}
+                        {message.type}
+                      </p>
+                      {Array.isArray(message.payload?.changes) &&
+                      message.payload.changes.length > 0 ? (
+                        <p className="mt-1 text-xs text-[#627067]">
+                          {message.payload.changes.join(", ")} changed
+                        </p>
+                      ) : (
+                        typeof message.payload?.focus === "string" &&
+                        message.payload.focus !== "FIT" && (
+                          <p className="mt-1 text-xs text-[#627067]">
+                            {message.payload.focus
+                              .toLowerCase()
+                              .replaceAll("_", " ")}
+                          </p>
+                        )
+                      )}
+                      {changedProposal && (
+                        <p className="mt-1 text-xs text-[#627067]">
+                          v{changedProposal.version} ·{" "}
+                          {changedProposal.activitySnapshot.title} ·{" "}
+                          {new Date(
+                            changedProposal.plan.start,
+                          ).toLocaleString()}
+                        </p>
+                      )}
+                      <p className="mt-2 text-sm leading-6 whitespace-pre-wrap">
+                        {message.content}
+                      </p>
+                    </article>
+                  );
+                })}
                 {messages.data?.length === 0 && (
                   <p className="text-sm text-[#627067]">No messages yet.</p>
                 )}

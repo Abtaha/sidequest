@@ -1,22 +1,175 @@
-import { gte, lte, and, eq } from "drizzle-orm";
-import { activities } from "../db/schema";
+import { gte, lte, and, eq, inArray, or, gt, isNull, desc } from "drizzle-orm";
+import { activities, userMemories } from "../db/schema";
 import { type Store } from "./storage";
 import { validatePlan, activityHash, type Participant } from "./constraints";
-import { type Constraints, type Plan } from "./types";
+import { DomainError, type Constraints, type Outing, type Plan } from "./types";
 import { type Model } from "./model";
 import { z } from "zod";
 import { interestTerms } from "./discovery";
+import { activityLabels } from "./activity-labels";
+import { organize, outingActivity, seoulDate, sharedWindows } from "./outing";
+import {
+  eventTopics,
+  type EventLead,
+  type NearbyLookup,
+} from "./nearby-events";
 
 type OptionSelection = {
   query?: string;
   acceptPlan?: (plan: Plan) => boolean;
 };
+const meetupDurationMinutes = 30;
+
+function meetupStart(windows: ReturnType<typeof sharedWindows>, date: string) {
+  const dayStart = Date.parse(`${date}T00:00:00+09:00`);
+  const dayEnd = dayStart + 86_400_000;
+  const lateAfternoon = dayStart + 17 * 3_600_000;
+  const duration = meetupDurationMinutes * 60_000;
+  for (const window of windows) {
+    const start = Math.max(dayStart, Date.parse(window.start));
+    const end = Math.min(dayEnd, Date.parse(window.end));
+    if (end - start >= duration)
+      return new Date(
+        Math.max(start, Math.min(lateAfternoon, end - duration)),
+      ).toISOString();
+  }
+}
+export function canMoveOutsideCatalog(activity: {
+  cost: number;
+  category: string;
+  tags: string[];
+  title: string;
+}) {
+  return (
+    activity.cost === 0 &&
+    activity.category === "OUTDOOR" &&
+    activity.tags.includes("walking") &&
+    /\bwalk$/iu.test(activity.title)
+  );
+}
 
 export class EventAgent {
   constructor(
     private store: Store,
     private model: Model,
   ) {}
+  async activityFor(conversationId: string, plan: Plan) {
+    if (plan.outing) {
+      const activity = outingActivity(conversationId, plan.outing, plan.start);
+      if (activity.end.toISOString() !== plan.end)
+        throw new DomainError(
+          "BAD_REQUEST",
+          "Outing end does not match its duration",
+        );
+      return activity;
+    }
+    return (
+      await this.store
+        .select()
+        .from(activities)
+        .where(eq(activities.id, plan.activityId))
+    )[0];
+  }
+
+  createOuting(
+    conversationId: string,
+    outing: Outing,
+    start: string,
+    participants: Participant[],
+    constraints: Constraints,
+  ) {
+    return organize(conversationId, outing, start, participants, constraints);
+  }
+
+  createListingMeetup(
+    conversationId: string,
+    listing: EventLead,
+    participants: Participant[],
+    constraints: Constraints,
+  ) {
+    const start = meetupStart(
+      sharedWindows(participants, constraints),
+      listing.date,
+    );
+    if (!start)
+      throw new DomainError(
+        "BAD_REQUEST",
+        "There is no shared time on the listing's local date",
+      );
+    return this.createOuting(
+      conversationId,
+      {
+        title: `Meet near ${listing.title}`.slice(0, 100).trim(),
+        location: `${listing.venue} entrance, Daejeon`.slice(0, 160).trim(),
+        kind: "MEETUP",
+        durationMinutes: meetupDurationMinutes,
+        reference: {
+          title: listing.title,
+          url: listing.url,
+          date: listing.date,
+        },
+      },
+      start,
+      participants,
+      constraints,
+    );
+  }
+
+  async moveOuting(
+    conversationId: string,
+    previous: Plan,
+    start: string,
+    participants: Participant[],
+    constraints: Constraints,
+  ) {
+    if (previous.outing)
+      return this.createOuting(
+        conversationId,
+        previous.outing,
+        start,
+        participants,
+        constraints,
+      );
+
+    const activity = await this.activityFor(conversationId, previous);
+    if (!activity) throw new DomainError("BAD_REQUEST", "Activity unavailable");
+    const durationMinutes =
+      (Date.parse(previous.end) - Date.parse(previous.start)) / 60_000;
+    const end = new Date(
+      Date.parse(start) + durationMinutes * 60_000,
+    ).toISOString();
+    if (
+      Date.parse(start) >= +activity.start &&
+      Date.parse(end) <= +activity.end
+    ) {
+      const plan = {
+        ...previous,
+        start,
+        end,
+        catalogHash: activityHash(activity),
+        participantIds: participants.map((p) => p.userId),
+      };
+      validatePlan(plan, activity, participants, constraints);
+      return plan;
+    }
+    // A park walk can be organized separately. Other catalog entries retain organizer hours.
+    if (!canMoveOutsideCatalog(activity))
+      throw new DomainError(
+        "BAD_REQUEST",
+        "The organizer’s event cannot be moved outside its listed hours",
+      );
+    return this.createOuting(
+      conversationId,
+      {
+        ...activityLabels(activity),
+        kind: "WALK",
+        durationMinutes,
+      },
+      start,
+      participants,
+      constraints,
+    );
+  }
   async options(
     participants: Participant[],
     constraints: Constraints = {},
@@ -128,7 +281,80 @@ export class EventAgent {
     participants: Participant[],
     constraints: Constraints,
     query: string,
+    nearby?: NearbyLookup,
+    groupIntent = "",
   ) {
+    if (nearby) {
+      const memories = await this.store
+        .select({ userId: userMemories.userId, content: userMemories.content })
+        .from(userMemories)
+        .where(
+          and(
+            inArray(
+              userMemories.userId,
+              participants.map((p) => p.userId),
+            ),
+            inArray(userMemories.category, ["INTEREST", "PREFERENCE"]),
+            inArray(userMemories.scope, ["PERSISTENT", "TEMPORARY"]),
+            eq(userMemories.status, "ACTIVE"),
+            or(
+              isNull(userMemories.expiresAt),
+              gt(userMemories.expiresAt, new Date()),
+            ),
+          ),
+        )
+        .orderBy(desc(userMemories.updatedAt));
+      const interests = new Map(
+        participants.map((p) => [
+          p.userId,
+          memories
+            .filter((m) => m.userId === p.userId)
+            .slice(0, 12)
+            .map((m) => m.content),
+        ]),
+      );
+      const topics = eventTopics(interests, `${groupIntent} ${query}`);
+      const windows = sharedWindows(participants, constraints);
+      const first = windows[0]?.start;
+      const dates = first
+        ? [
+            seoulDate(Date.parse(first)),
+            seoulDate(
+              Math.min(
+                Date.parse(first) + 30 * 86_400_000,
+                Math.max(...windows.map((w) => Date.parse(w.end))),
+              ),
+            ),
+          ]
+        : [];
+      const [options, nearbyResults] = await Promise.all([
+        this.options(participants, constraints, false, undefined, {
+          query: `${query} ${topics.join(" ")}`,
+        }),
+        nearby(topics, dates),
+      ]);
+      return {
+        options: options.slice(0, 4),
+        topics,
+        nearby: nearbyResults,
+        meetupOptions: nearbyResults.leads.flatMap((lead, index) => {
+          const start = meetupStart(windows, lead.date);
+          return start
+            ? [
+                {
+                  listingIndex: index + 1,
+                  start,
+                  durationMinutes: meetupDurationMinutes,
+                },
+              ]
+            : [];
+        }),
+        recommendations: options.slice(0, 4).map(({ activity }) => ({
+          activityId: activity.id,
+          explanation: `${activityLabels(activity).title}: ₩${activity.cost}/person; ${activity.tags.join(", ")}.`,
+        })),
+      };
+    }
     const options = await this.options(
       participants,
       constraints,
@@ -140,7 +366,7 @@ export class EventAgent {
     );
     if (!options.length) return { options, recommendations: [] };
     const response = await this.model.generate(
-      "You are the catalog event agent. Explain which supplied feasible options fit the query. Return ONLY supplied activity IDs, never invent events, prices, availability or reservations.",
+      catalogPrompt,
       z.object({
         recommendations: z
           .array(
@@ -170,3 +396,6 @@ export class EventAgent {
     };
   }
 }
+
+export const catalogPrompt =
+  "You are the catalog event agent. Explain which supplied feasible options fit the query. Return ONLY supplied activity IDs, never invent events, prices, availability or reservations.";

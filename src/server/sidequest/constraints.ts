@@ -25,6 +25,7 @@ export type Participant = {
   sharing: boolean;
   discoverable: boolean;
   blockedUsers: string[];
+  friendIds?: string[];
   constraints: Constraints;
   windows: { start: string; end: string }[];
   session: Constraints;
@@ -76,19 +77,26 @@ export function checkContacts(
   )
     throw new DomainError("BAD_REQUEST", "Require 2–5 distinct participants");
   for (const p of participants) {
-    if (!p.sharing || !p.discoverable)
+    if (!p.sharing)
       throw new DomainError(
         "FORBIDDEN",
         "Participant has not opted into negotiation",
       );
     if (
       participants.some(
-        (q) => q.circle !== p.circle && !(p.openDiscovery && q.openDiscovery),
+        (q) =>
+          q.userId !== p.userId &&
+          (!p.discoverable ||
+            !q.discoverable ||
+            (q.circle !== p.circle && !(p.openDiscovery && q.openDiscovery))) &&
+          !(p.friendIds?.includes(q.userId) && q.friendIds?.includes(p.userId)),
       )
     )
       throw new DomainError(
         "FORBIDDEN",
-        "Both people must opt into matching beyond their circle",
+        p.discoverable && participants.every((q) => q.discoverable)
+          ? "Both people must opt into matching beyond their circle"
+          : "Private profiles can only plan with existing friends",
       );
     if (
       participants.some(

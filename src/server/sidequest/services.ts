@@ -7,9 +7,11 @@ import { OpenRouterModel } from "./model";
 import { MemoryService } from "./memory";
 import { ScoutService } from "./scout";
 import { NegotiationService } from "./negotiation";
+import { searchNearbyEvents } from "./nearby-events";
 let instance: ReturnType<typeof create> | undefined;
 function create() {
   const model = {
+    structuredReviews: true,
     generate: <T>(task: string, schema: z.ZodType<T>, data: unknown) =>
       new OpenRouterModel().generate(task, schema, data),
   };
@@ -35,6 +37,7 @@ function create() {
         .parse(process.env.SIDEQUEST_TOKEN_BUDGET ?? defaultLimits.tokens),
     },
     checkpointer,
+    searchNearbyEvents,
   );
   return {
     memory,

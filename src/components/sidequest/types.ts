@@ -95,8 +95,7 @@ export interface PlansProps {
 export interface PeopleProps {
   people: (Person & { id: string })[];
   busy: boolean;
-  invited: string[];
-  onInvite: (name: string) => void;
+  onInvite: (id: string, name: string) => void;
 }
 export interface ScoutProps {
   userName: string;

@@ -9,6 +9,7 @@ import {
   jsonb,
   index,
   uniqueIndex,
+  primaryKey,
   check,
   pgEnum,
 } from "drizzle-orm/pg-core";
@@ -55,6 +56,28 @@ export const profiles = pgTable("sq_profiles", {
   constraints: jsonb().$type<Constraints>().default({}).notNull(),
   updatedAt: time("updated_at"),
 });
+export const friendships = pgTable(
+  "sq_friendships",
+  {
+    firstId: text("first_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    secondId: text("second_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    requestedBy: text("requested_by").notNull(),
+    accepted: boolean().default(false).notNull(),
+    createdAt: time("created_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.firstId, t.secondId] }),
+    index("sq_friendships_second").on(t.secondId),
+    check(
+      "sq_friendships_pair",
+      sql`${t.firstId} COLLATE "C" < ${t.secondId} COLLATE "C" and ${t.requestedBy} in (${t.firstId}, ${t.secondId})`,
+    ),
+  ],
+);
 export const availability = pgTable(
   "sq_availability",
   {
@@ -222,6 +245,7 @@ export const negotiations = pgTable("sq_negotiations", {
     action: AgentAction;
     turn: number;
     incomingMessageId?: string;
+    requesterChoseExactTime?: boolean;
   }>(),
   updatedAt: time("updated_at"),
 });
@@ -244,6 +268,7 @@ export const proposals = pgTable(
         tags: string[];
         start: string;
         end: string;
+        selfOrganized?: boolean;
       }>()
       .notNull(),
     createdAt: time("created_at"),
