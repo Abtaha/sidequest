@@ -1,0 +1,1 @@
+ALTER TABLE "sq_negotiation_events" ADD COLUMN "analytics_sent_at" timestamp with time zone;

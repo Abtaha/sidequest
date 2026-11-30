@@ -166,12 +166,12 @@ export async function changeFriendship(
             updatedAt: new Date(),
           })
           .where(eq(profiles.userId, id));
-      return;
+      return blocked;
     }
     const publiclyVisible =
       target?.discoverable && !blocked && !target.blockedUsers.includes(id);
     if (action === "block") {
-      if (blocked) return;
+      if (blocked) return false;
       if (!target || (!relation && !publiclyVisible))
         throw new DomainError("NOT_FOUND", "Person unavailable");
       if (own.blockedUsers.length >= 100)
@@ -187,16 +187,16 @@ export async function changeFriendship(
         })
         .where(eq(profiles.userId, id));
       await tx.delete(friendships).where(pair);
-      return;
+      return true;
     }
     if (action === "request") {
       if (!publiclyVisible)
         throw new DomainError("NOT_FOUND", "Person unavailable");
-      if (relation) return;
+      if (relation) return false;
       await tx
         .insert(friendships)
         .values({ firstId: first!, secondId: second!, requestedBy: id });
-      return;
+      return true;
     }
     if (action === "accept") {
       if (
@@ -209,15 +209,18 @@ export async function changeFriendship(
         throw new DomainError("NOT_FOUND", "Friend request unavailable");
       if (!relation.accepted)
         await tx.update(friendships).set({ accepted: true }).where(pair);
-      return;
+      return !relation.accepted;
     }
-    if (!relation) return;
+    if (!relation) return false;
     if (
       (action === "remove" && relation.accepted) ||
       (!relation.accepted &&
         ((action === "cancel" && relation.requestedBy === id) ||
           (action === "decline" && relation.requestedBy !== id)))
-    )
+    ) {
       await tx.delete(friendships).where(pair);
+      return true;
+    }
+    return false;
   });
 }

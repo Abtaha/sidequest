@@ -141,6 +141,20 @@ Statuses: `DISCOVERING`, `NEGOTIATING`, `AWAITING_USER_INPUT`, `AWAITING_APPROVA
 
 Structured logs include model, returned usage/cost, invocation latency, turn/version/status, constraint failures and safe failure reasons. They exclude memory content, prompts, transcripts, private revision instructions, credentials and raw provider/database errors. Audit records in PostgreSQL retain the actual authorized transcript and decisions.
 
+## Course study analytics
+
+Run the database migrations before enabling analytics. Set the server variables `POSTHOG_PROJECT_TOKEN` and `POSTHOG_HOST` for your PostHog project. The host defaults to `https://us.i.posthog.com`. Set `POSTHOG_STUDY_ID` to a label such as `sidequest-round-1`. Capture is enabled on the deployment that has the token, and only negotiations started under the active study label contribute negotiation events.
+
+| Question | PostHog setup |
+| --- | --- |
+| Can groups make a plan? | Filter to your `study_id` and `measurement_scope = negotiation`. Use a funnel from `negotiation started` to `proposal ready` to `plan confirmed`. Each analytics identity is one negotiation for these events. |
+| Where does time go? | Use the funnel's time-to-convert view. Use proposal version 1 on the last two steps for the first-plan comparison. Compare the first step to the second, then the second to the third. |
+| Do changes resolve successfully? | Count distinct `revision_attempt_id` values on `revision requested` and on `plan confirmed`. Each attempt has its own ID, and confirmation records `revision_elapsed_ms`. Break down `counteroffer made` by `decision_focus` or `changed_fields`. |
+| Where do Scouts need help? | Break down `negotiation failed` by `reason`. Count `scout asked for input`, compare drafted outing types, and inspect `event scout consulted` for result counts and search availability. |
+| Do participants use the friend and privacy controls? | Filter to `measurement_scope = participant` and count successful request, acceptance, decline, cancellation, removal, block, unblock, and privacy-change events. |
+
+Copy the **Study run** code shown in the negotiation panel into the observer's sheet. It matches `study_run_code` in PostHog. Record the texting baseline, ease ratings, and observed issues in that sheet. SideQuest sends server-side outcome events with pseudonymous identifiers and selected counts, statuses, and codes. It leaves chat, memories, exact meetup details, and session recordings out of the analytics feed.
+
 ## Verification
 
 ```sh

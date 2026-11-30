@@ -334,6 +334,7 @@ export const negotiationEvents = pgTable("sq_negotiation_events", {
     .references(() => negotiations.id, { onDelete: "cascade" }),
   type: text().notNull(),
   detail: jsonb().$type<Record<string, unknown>>().default({}).notNull(),
+  analyticsSentAt: timestamp("analytics_sent_at", { withTimezone: true }),
   createdAt: time("created_at"),
 });
 export const approvals = pgTable(

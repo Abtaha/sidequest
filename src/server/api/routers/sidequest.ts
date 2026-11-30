@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, eq, desc, or, sql, gt, inArray, gte, ne } from "drizzle-orm";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -10,6 +11,12 @@ import { discoveryScope } from "@/server/sidequest/discovery";
 import { lock } from "@/server/sidequest/storage";
 import { activityLabels } from "@/server/sidequest/activity-labels";
 import { nearbyResultsSchema } from "@/server/sidequest/nearby-events";
+import {
+  activeStudy,
+  publishNegotiation,
+  publishParticipant,
+  studyRunCode,
+} from "@/server/sidequest/study-analytics";
 import {
   applyProfilePrivacy,
   changeFriendship,
@@ -43,9 +50,26 @@ export const scoutRouter = createTRPCRouter({
         content: z.string().min(1).max(6000),
       }),
     )
-    .mutation(({ ctx, input }) =>
-      services().scout.send(ctx.session.user.id, input),
-    ),
+    .mutation(async ({ ctx, input }) => {
+      const userId = ctx.session.user.id;
+      const result = await services().scout.send(userId, input);
+      publishParticipant(
+        userId,
+        "scout message completed",
+        {
+          outcome: result.revisedNegotiationId
+            ? "revision"
+            : result.planningQuestId
+              ? "planning"
+              : "chat",
+        },
+        result.message.id,
+        result.message.createdAt,
+      );
+      if (result.revisedNegotiationId)
+        publishNegotiation(ctx.db, result.revisedNegotiationId);
+      return result;
+    }),
   listConversations: p.query(({ ctx }) =>
     ctx.db
       .select()
@@ -301,24 +325,47 @@ export const profileRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      return ctx.db.transaction(async (tx) => {
-        await lock(tx, `profile:${ctx.session.user.id}`);
-        const [profile] = await tx
-          .insert(s.profiles)
-          .values({ userId: ctx.session.user.id, ...input })
-          .onConflictDoUpdate({
-            target: s.profiles.userId,
-            set: { ...input, updatedAt: new Date() },
-          })
-          .returning();
-        await applyProfilePrivacy(
-          tx,
-          ctx.session.user.id,
-          input.discoverable,
-          input.blockedUsers,
+      const userId = ctx.session.user.id;
+      const tracking = Boolean(activeStudy());
+      const { profile, privacyChanged } = await ctx.db.transaction(
+        async (tx) => {
+          await lock(tx, `profile:${userId}`);
+          const [previous] = tracking
+            ? await tx
+                .select({ discoverable: s.profiles.discoverable })
+                .from(s.profiles)
+                .where(eq(s.profiles.userId, userId))
+            : [];
+          const [profile] = await tx
+            .insert(s.profiles)
+            .values({ userId: ctx.session.user.id, ...input })
+            .onConflictDoUpdate({
+              target: s.profiles.userId,
+              set: { ...input, updatedAt: new Date() },
+            })
+            .returning();
+          await applyProfilePrivacy(
+            tx,
+            ctx.session.user.id,
+            input.discoverable,
+            input.blockedUsers,
+          );
+          return {
+            profile: profile!,
+            privacyChanged:
+              previous !== undefined &&
+              previous.discoverable !== input.discoverable,
+          };
+        },
+      );
+      if (privacyChanged)
+        publishParticipant(
+          userId,
+          "profile privacy changed",
+          { private_profile: !profile.discoverable },
+          randomUUID(),
         );
-        return profile!;
-      });
+      return profile;
     }),
   updateAvailability: p
     .input(
@@ -391,7 +438,10 @@ export const sidequestRouter = createTRPCRouter({
       services().negotiation.create(ctx.session.user.id, input),
     ),
   list: p.query(async ({ ctx }) => {
-    await services().negotiation.expirePendingProposals(ctx.session.user.id);
+    const expired = await services().negotiation.expirePendingProposals(
+      ctx.session.user.id,
+    );
+    for (const id of expired) publishNegotiation(ctx.db, id);
     const rows = await ctx.db
       .select({
         sidequest: s.sidequests,
@@ -452,25 +502,27 @@ export const sidequestRouter = createTRPCRouter({
           .optional(),
       }),
     )
-    .mutation(({ ctx, input }) =>
-      services()
-        .negotiation.start(
-          ctx.session.user.id,
-          input.sidequestId,
-          input.candidateIds,
-        )
-        .then(publicState),
-    ),
+    .mutation(async ({ ctx, input }) => {
+      const result = await services().negotiation.start(
+        ctx.session.user.id,
+        input.sidequestId,
+        input.candidateIds,
+        activeStudy(),
+      );
+      publishNegotiation(ctx.db, result.id);
+      return publicState(result);
+    }),
   // Explicit resumable mutation. The UI starts it, then polls getNegotiation/getMessages.
-  resumeNegotiation: p
-    .input(idInput)
-    .mutation(({ ctx, input }) =>
-      services()
-        .negotiation.run(ctx.session.user.id, input.id)
-        .then(publicState),
-    ),
+  resumeNegotiation: p.input(idInput).mutation(async ({ ctx, input }) => {
+    const result = await services().negotiation.run(
+      ctx.session.user.id,
+      input.id,
+    );
+    publishNegotiation(ctx.db, result.id);
+    return publicState(result);
+  }),
   getNegotiation: p.input(idInput).query(async ({ ctx, input }) => {
-    await services().negotiation.expirePendingProposals(
+    const expired = await services().negotiation.expirePendingProposals(
       ctx.session.user.id,
       input.id,
     );
@@ -478,6 +530,8 @@ export const sidequestRouter = createTRPCRouter({
       ctx.session.user.id,
       input.id,
     );
+    if (expired.length || n.failure === "PROPOSAL_EXPIRED")
+      publishNegotiation(ctx.db, n.id);
     const participants = await ctx.db
       .select({ id: s.user.id, name: s.user.name })
       .from(s.user)
@@ -494,12 +548,19 @@ export const sidequestRouter = createTRPCRouter({
           .where(eq(s.approvals.proposalId, n.activeProposalId))
       : [];
     const events = await ctx.db
-      .select()
+      .select({
+        id: s.negotiationEvents.id,
+        type: s.negotiationEvents.type,
+        detail: s.negotiationEvents.detail,
+        createdAt: s.negotiationEvents.createdAt,
+        negotiationId: s.negotiationEvents.negotiationId,
+      })
       .from(s.negotiationEvents)
       .where(eq(s.negotiationEvents.negotiationId, n.id))
       .orderBy(desc(s.negotiationEvents.createdAt))
       .limit(100);
     // Private per-user constraints and pending model actions are deliberately excluded.
+    const study = activeStudy();
     return {
       id: n.id,
       status: n.status,
@@ -513,6 +574,13 @@ export const sidequestRouter = createTRPCRouter({
       participantNames: participants,
       proposals: proposals.map(publicProposal),
       approvals,
+      studyRunCode:
+        study &&
+        events.some(
+          (event) => event.type === "STARTED" && event.detail.studyId === study,
+        )
+          ? studyRunCode(study, n.id)
+          : undefined,
       nearby: (() => {
         const search = events.find((e) => e.type === "EVENT_OPTIONS");
         const result = search?.detail.result;
@@ -566,16 +634,22 @@ export const sidequestRouter = createTRPCRouter({
         .orderBy(s.agentMessages.turn)
         .limit(100);
     }),
-  approveProposal: p.input(decision).mutation(({ ctx, input }) =>
-    services()
-      .negotiation.approve(ctx.session.user.id, { ...input, approved: true })
-      .then(publicState),
-  ),
-  rejectProposal: p.input(decision).mutation(({ ctx, input }) =>
-    services()
-      .negotiation.approve(ctx.session.user.id, { ...input, approved: false })
-      .then(publicState),
-  ),
+  approveProposal: p.input(decision).mutation(async ({ ctx, input }) => {
+    const result = await services().negotiation.approve(ctx.session.user.id, {
+      ...input,
+      approved: true,
+    });
+    publishNegotiation(ctx.db, result.id);
+    return publicState(result);
+  }),
+  rejectProposal: p.input(decision).mutation(async ({ ctx, input }) => {
+    const result = await services().negotiation.approve(ctx.session.user.id, {
+      ...input,
+      approved: false,
+    });
+    publishNegotiation(ctx.db, result.id);
+    return publicState(result);
+  }),
   requestRevision: p
     .input(
       z.object({
@@ -585,11 +659,14 @@ export const sidequestRouter = createTRPCRouter({
         requestId: z.string().uuid(),
       }),
     )
-    .mutation(({ ctx, input }) =>
-      services()
-        .negotiation.revise(ctx.session.user.id, input)
-        .then(publicState),
-    ),
+    .mutation(async ({ ctx, input }) => {
+      const result = await services().negotiation.revise(
+        ctx.session.user.id,
+        input,
+      );
+      publishNegotiation(ctx.db, result.id);
+      return publicState(result);
+    }),
 });
 
 export const activityRouter = createTRPCRouter({
@@ -625,14 +702,30 @@ export const peopleRouter = createTRPCRouter({
         action: z.enum(friendActions),
       }),
     )
-    .mutation(({ ctx, input }) =>
-      changeFriendship(
+    .mutation(async ({ ctx, input }) => {
+      const changed = await changeFriendship(
         ctx.db,
         ctx.session.user.id,
         input.personId,
         input.action,
-      ),
-    ),
+      );
+      const names = {
+        request: "friend request sent",
+        accept: "friend request accepted",
+        decline: "friend request declined",
+        cancel: "friend request cancelled",
+        remove: "friend removed",
+        block: "person blocked",
+        unblock: "person unblocked",
+      } as const;
+      if (changed)
+        publishParticipant(
+          ctx.session.user.id,
+          names[input.action],
+          {},
+          randomUUID(),
+        );
+    }),
   list: p.query(async ({ ctx }) => {
     const [own] = await ctx.db
       .select()

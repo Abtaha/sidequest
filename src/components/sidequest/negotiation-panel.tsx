@@ -161,6 +161,11 @@ export function NegotiationPanel({
                 {n.participants.length} people · version {n.round || "—"}
               </span>
             </div>
+            {n.studyRunCode && (
+              <p className="mt-2 text-xs text-[#627067]">
+                Study run {n.studyRunCode}
+              </p>
+            )}
             {n.failure && (
               <p className="mt-3 text-sm text-red-800">
                 {n.failure === "PROPOSAL_EXPIRED"

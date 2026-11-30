@@ -229,7 +229,12 @@ export class NegotiationService {
       );
     return prior;
   }
-  async start(userId: string, questId: string, candidateIds?: string[]) {
+  async start(
+    userId: string,
+    questId: string,
+    candidateIds?: string[],
+    studyId?: string,
+  ) {
     return this.db.transaction(async (tx) => {
       await lock(tx, `quest:${questId}`);
       const [quest] = await tx
@@ -421,7 +426,7 @@ export class NegotiationService {
       await tx.insert(s.negotiationEvents).values({
         negotiationId: n!.id,
         type: "STARTED",
-        detail: { participants: ids, flexibleGroup: !candidateIds },
+        detail: { participants: ids, flexibleGroup: !candidateIds, studyId },
       });
       return n!;
     });
@@ -461,9 +466,12 @@ export class NegotiationService {
           expiredProposal,
         ),
       )
-      .returning({ id: s.negotiations.id });
+      .returning({ turn: s.negotiations.turn, version: s.negotiations.round });
     if (expired)
-      await this.event(tx, id, "FAILED", { reason: "PROPOSAL_EXPIRED" });
+      await this.event(tx, id, "FAILED", {
+        ...expired,
+        reason: "PROPOSAL_EXPIRED",
+      });
     return Boolean(expired);
   }
   async expirePendingProposals(userId: string, id?: string) {
@@ -482,12 +490,15 @@ export class NegotiationService {
           expiredProposal,
         ),
       );
+    const expiredIds: string[] = [];
     for (const { id } of overdue) {
-      await this.db.transaction(async (tx) => {
+      const expired = await this.db.transaction(async (tx) => {
         await lock(tx, `negotiation:${id}`);
-        await this.expireProposal(tx, id);
+        return this.expireProposal(tx, id);
       });
+      if (expired) expiredIds.push(id);
     }
+    return expiredIds;
   }
   private fail(id: string, turn: number, reason: string) {
     return this.db.transaction(async (tx) => {
@@ -504,7 +515,7 @@ export class NegotiationService {
           updatedAt: new Date(),
         })
         .where(eq(s.negotiations.id, id));
-      await this.event(tx, id, "FAILED", { reason });
+      await this.event(tx, id, "FAILED", { reason, turn, version: n.round });
       return false;
     });
   }
@@ -1010,6 +1021,12 @@ export class NegotiationService {
           proposalId: activeId,
           version: round,
           hash,
+          action: action.type,
+          turn: n.turn,
+          focus: action.focus,
+          selfOrganized: Boolean(action.plan.outing),
+          hasListing: Boolean(action.plan.outing?.reference),
+          changes,
           ...(pending.requesterChoseExactTime
             ? { requesterAgentAccepted: actor }
             : {}),
@@ -1176,6 +1193,7 @@ export class NegotiationService {
           actor,
           action: action.type,
           status,
+          version: round,
           ...(action.type === "REQUEST_HUMAN"
             ? { question: action.content }
             : {}),
@@ -1300,6 +1318,7 @@ export class NegotiationService {
           "Confirmed plan must be revised before changing approval",
         );
       }
+      if (prior?.approved === input.approved) return n;
       await tx
         .insert(s.approvals)
         .values({
@@ -1349,7 +1368,14 @@ export class NegotiationService {
         tx,
         n.id,
         input.approved ? "HUMAN_APPROVED" : "HUMAN_REJECTED",
-        { userId, proposalId: proposal.id, hash: proposal.hash, status },
+        {
+          userId,
+          proposalId: proposal.id,
+          hash: proposal.hash,
+          version: proposal.version,
+          turn: n.turn,
+          status,
+        },
       );
       if (status === "CONFIRMED")
         await tx.insert(s.agentEpisodes).values(
@@ -1438,6 +1464,7 @@ export class NegotiationService {
         constraints: input.constraints,
         requestId: input.requestId,
         startTurn: n.turn + 1,
+        version: n.round,
       });
       return result!;
     });
