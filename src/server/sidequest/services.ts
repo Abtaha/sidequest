@@ -12,8 +12,12 @@ let instance: ReturnType<typeof create> | undefined;
 function create() {
   const model = {
     structuredReviews: true,
-    generate: <T>(task: string, schema: z.ZodType<T>, data: unknown) =>
-      new OpenRouterModel().generate(task, schema, data),
+    generate: <T>(
+      task: string,
+      schema: z.ZodType<T>,
+      data: unknown,
+      promptSchema?: z.ZodType<unknown>,
+    ) => new OpenRouterModel().generate(task, schema, data, promptSchema),
   };
   const memory = new MemoryService(db, model);
   const checkpointer = PostgresSaver.fromConnString(process.env.DATABASE_URL!);

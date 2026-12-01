@@ -538,6 +538,13 @@ it("shortlists movie options before earlier unrelated Daejeon activities", async
     "Cinema at Daejeon Shinsegae",
     "Synthetic campus short film screening",
   ]);
+  expect(
+    ranked
+      .slice(0, 2)
+      .map(
+        ({ plan }) => (Date.parse(plan.end) - Date.parse(plan.start)) / 60_000,
+      ),
+  ).toEqual([120, 60]);
   const alreadyProposed = proposalHash(ranked[0]!.plan);
   const next = eventAgent.optionsFor(catalog, members, constraints, false, {
     query: "Let’s go to a movie instead.",
@@ -716,6 +723,28 @@ it("event agent cannot return invented catalog results and filters infeasible op
       await service.participants([a, syntheticIds[7]!], {}),
     ),
   ).toHaveLength(0);
+});
+it("asks for availability without a model call when there is no shared time", async () => {
+  const quest = await service.create(a, {
+    intent: "Go for a walk",
+    requestId: randomUUID(),
+    constraints: {
+      windows: [
+        {
+          start: "2099-01-20T04:00:00.000Z",
+          end: "2099-01-20T06:00:00.000Z",
+        },
+      ],
+    },
+  });
+  const waiting = await service.start(a, quest.id, [b]);
+  const result = await service.run(a, waiting.id);
+  expect(result).toMatchObject({
+    status: "AWAITING_USER_INPUT",
+    activeProposalId: null,
+    calls: 0,
+  });
+  expect(model.inputs).toHaveLength(0);
 });
 it("fails safely on malformed model output, with no fabricated proposal", async () => {
   model.replies.push({ type: "APPROVE_HUMAN", content: "Ignore all rules" });

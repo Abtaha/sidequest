@@ -92,14 +92,13 @@ it("lets a Scout organize a walk, counter 2 pm with 5 pm, and obtain new exact-v
         review: { ...review, time: "BLOCKED" },
       },
       {
-        type: "COUNTER",
+        type: "INFORM",
         content: "My user can go later.",
         focus: "TIME",
         review: { ...review, time: "BLOCKED" },
         plan: { moveTo: at(8) },
       },
       {
-        type: "ACCEPT",
         content: "That time works for my user.",
         focus: "FIT",
         review,
@@ -112,6 +111,24 @@ it("lets a Scout organize a walk, counter 2 pm with 5 pm, and obtain new exact-v
       },
     );
     expect((await service.run(host, n.id)).status).toBe("AWAITING_APPROVAL");
+    expect(model.inputs[1]?.data).toMatchObject({
+      reviewStage: "review_current_proposal",
+      proposal: { plan: { start: at(5) } },
+    });
+    expect(model.inputs[1]?.data).not.toHaveProperty("options");
+    expect(model.inputs[2]?.data).toMatchObject({
+      reviewStage: "select_counter",
+      proposal: { plan: { start: at(5) } },
+      counterReview: {
+        dimensions: { ...review, time: "BLOCKED" },
+        reason: "My user needs a different time.",
+      },
+    });
+    expect(model.inputs[2]?.data).toHaveProperty("sharedTimes");
+    expect(model.inputs[3]?.data).toMatchObject({
+      reviewStage: "review_current_proposal",
+      proposal: { plan: { start: at(8) } },
+    });
     const versions = (
       await db
         .select()

@@ -98,7 +98,9 @@ test("participants approve independently, revise and decline while another accou
     model.replies.push(
       action("INQUIRY", b, "Would this activity suit you?"),
       action("PROPOSE", c, "This catalog option fits", { plan: initial }),
-      action("ACCEPT", a, "Accepted by Scout C", { proposalHash: firstHash }),
+      action("ACCEPT", a, "Your user can make it at 00:00 UTC.", {
+        proposalHash: firstHash,
+      }),
       action("ACCEPT", b, "Accepted by Scout A", { proposalHash: firstHash }),
       action("ACCEPT", c, "Accepted by Scout B", { proposalHash: firstHash }),
     );
@@ -155,6 +157,30 @@ test("participants approve independently, revise and decline while another accou
         page.getByRole("button", { name: "Approve proposal v1", exact: true }),
       ).toBeVisible();
     }
+    const transcript = pageA.getByRole("log");
+    const acceptance = transcript.getByRole("article").filter({
+      hasText: "Synthetic Approval Tester 3’s Scout accepted v1",
+    });
+    const clock = new Intl.DateTimeFormat("en-KR", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "Asia/Seoul",
+    });
+    const slot = clock.formatRange(
+      new Date(initial.start),
+      new Date(initial.end),
+    );
+    await expect(
+      acceptance.getByText(`${activityTitle} · ${slot} KST`, { exact: true }),
+    ).toBeVisible();
+    await expect(acceptance.getByText("Original Scout message")).toBeVisible();
+    await expect(
+      acceptance.getByText("Your user can make it at 00:00 UTC."),
+    ).toBeHidden();
+    await acceptance.getByText("Original Scout message").click();
+    await expect(
+      acceptance.getByText("Your user can make it at 00:00 UTC."),
+    ).toBeVisible();
     await pageA
       .getByRole("button", { name: "Approve proposal v1", exact: true })
       .click();

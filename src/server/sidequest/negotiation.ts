@@ -566,6 +566,11 @@ export class NegotiationService {
             .orderBy(desc(s.proposals.version))
         : [];
       const proposal = proposals.find((p) => p.id === n.activeProposalId);
+      const sharedTimes = sharedWindows(members, quest.constraints).slice(
+        0,
+        12,
+      );
+      const needAvailability = !proposal && sharedTimes.length === 0;
       const priorProposal = revision
         ? proposals.find(
             (p) => p.createdAt <= revision.createdAt && p.id !== proposal?.id,
@@ -585,11 +590,18 @@ export class NegotiationService {
             .from(s.proposalParticipants)
             .where(eq(s.proposalParticipants.proposalId, proposal.id))
         : [];
-      // An acceptance is a vote, so its delivery should not pull a Scout
-      // who already accepted back into a loop while other Scouts await a turn.
+      const unvoted = new Set(
+        decisions
+          .filter((vote) => !vote.agentAccepted)
+          .map((vote) => vote.userId),
+      );
+      const reviewing = Boolean(proposal && this.model.structuredReviews);
+      // During review, only the remaining voters can be selected by a message.
       const incoming = messages.find(
         (message) =>
           message.status === "PENDING" &&
+          (!reviewing ||
+            (unvoted.has(message.recipientId) && message.type !== "ACCEPT")) &&
           !(
             message.type === "ACCEPT" &&
             (message.proposalHash !== proposal?.hash ||
@@ -606,7 +618,7 @@ export class NegotiationService {
         conversation.participants.includes(revisionOwner)
           ? revisionOwner
           : incoming?.recipientId) ??
-        decisions.find((decision) => !decision.agentAccepted)?.userId ??
+        conversation.participants.find((userId) => unvoted.has(userId)) ??
         conversation.participants[n.turn % conversation.participants.length]!;
       const reserveCall = () =>
         this.db.transaction(async (tx) => {
@@ -636,7 +648,7 @@ export class NegotiationService {
             .where(eq(s.negotiations.id, id));
           return true;
         });
-      if (!requestedStart && !(await reserveCall())) {
+      if (!needAvailability && !requestedStart && !(await reserveCall())) {
         const fresh = await this.load(id);
         if (fresh.n.turn === n.turn && !fresh.n.pendingAction)
           return this.fail(id, n.turn, "RESOURCE_BUDGET_EXHAUSTED");
@@ -650,28 +662,29 @@ export class NegotiationService {
           move && priorProposal
             ? await eventAgent.activityFor(conversation.id, priorProposal.plan)
             : undefined;
-        const options = requestedStart
-          ? []
-          : await eventAgent.options(
-              members,
-              quest.constraints,
-              Boolean(proposal ?? move),
-              move ? priorProposal?.plan.activityId : undefined,
-              {
-                query: revisionInstruction ?? quest.intent,
-                acceptPlan: (plan) => {
-                  if (proposedHashes.has(proposalHash(plan))) return false;
-                  if (!move || !priorProposal) return true;
-                  return (
-                    plan.activityId === priorProposal.plan.activityId &&
-                    (move === "later"
-                      ? plan.start > priorProposal.plan.start
-                      : plan.start < priorProposal.plan.start)
-                  );
+        const options =
+          needAvailability || requestedStart
+            ? []
+            : await eventAgent.options(
+                members,
+                quest.constraints,
+                Boolean(proposal ?? move),
+                move ? priorProposal?.plan.activityId : undefined,
+                {
+                  query: revisionInstruction ?? quest.intent,
+                  acceptPlan: (plan) => {
+                    if (proposedHashes.has(proposalHash(plan))) return false;
+                    if (!move || !priorProposal) return true;
+                    return (
+                      plan.activityId === priorProposal.plan.activityId &&
+                      (move === "later"
+                        ? plan.start > priorProposal.plan.start
+                        : plan.start < priorProposal.plan.start)
+                    );
+                  },
                 },
-              },
-            );
-        if (requestedStart && priorProposal) {
+              );
+        if (!needAvailability && requestedStart && priorProposal) {
           try {
             const plan = await eventAgent.moveOuting(
               conversation.id,
@@ -726,7 +739,7 @@ export class NegotiationService {
           proposal: proposal ?? null,
           constraints: members.find((p) => p.userId === actor),
           options,
-          sharedTimes: sharedWindows(members, quest.constraints).slice(0, 12),
+          sharedTimes,
           planning: {
             members,
             constraints: quest.constraints,
@@ -756,7 +769,10 @@ export class NegotiationService {
             if (error instanceof InvalidScoutRecipient)
               return { retryRecipientSelection: true } as const;
             if (error instanceof InvalidScoutReview)
-              return { retryReview: true } as const;
+              return {
+                retryReview: true,
+                counterReview: error.blocker,
+              } as const;
             throw error;
           }
         };
@@ -783,11 +799,18 @@ export class NegotiationService {
         };
         const started = Date.now();
         stage = "choose_action";
-        const action = requestedStart
-          ? options[0]
+        let action: AgentAction;
+        if (needAvailability) {
+          action = askHuman(
+            members.some((member) => member.unresolvedConstraints)
+              ? "Could you clarify the planning limits that still need a specific time or budget?"
+              : "I couldn’t find a time everyone has available. Can you update your availability or suggest a different day?",
+          );
+        } else if (requestedStart) {
+          action = options[0]
             ? {
-                type: "PROPOSE" as const,
-                focus: "TIME" as const,
+                type: "PROPOSE",
+                focus: "TIME",
                 recipientId: conversation.participants.find(
                   (member) => member !== actor,
                 )!,
@@ -798,16 +821,20 @@ export class NegotiationService {
               }
             : askHuman(
                 "I couldn’t move the same activity to that time for everyone. Would a different time or activity work?",
-              )
-          : move &&
-              !options.length &&
-              !proposal &&
-              !priorProposal?.plan.outing &&
-              !(priorActivity && canMoveOutsideCatalog(priorActivity))
-            ? askHuman(
-                `I couldn’t find an ${move === "later" ? "available later" : "available earlier"} time for everyone. Would a different day or activity work?`,
-              )
-            : await chooseAction();
+              );
+        } else if (
+          move &&
+          !options.length &&
+          !proposal &&
+          !priorProposal?.plan.outing &&
+          !(priorActivity && canMoveOutsideCatalog(priorActivity))
+        ) {
+          action = askHuman(
+            `I couldn’t find an ${move === "later" ? "available later" : "available earlier"} time for everyone. Would a different day or activity work?`,
+          );
+        } else {
+          action = await chooseAction();
+        }
         log("agent_invocation", {
           negotiationId: id,
           agentId: actor,
@@ -1087,6 +1114,7 @@ export class NegotiationService {
               eq(s.proposalParticipants.userId, actor),
             ),
           );
+        if (this.model.structuredReviews) status = "AWAITING_USER_INPUT";
       } else if (action.type === "REQUEST_HUMAN")
         status = "AWAITING_USER_INPUT";
       else if (action.type === "WITHDRAW") {
@@ -1182,20 +1210,24 @@ export class NegotiationService {
           updatedAt: new Date(),
         })
         .where(eq(s.negotiations.id, id));
+      const needsHuman = status === "AWAITING_USER_INPUT";
       await this.event(
         tx,
         id,
-        action.type === "REQUEST_HUMAN"
-          ? "HUMAN_INPUT_REQUESTED"
-          : "TURN_COMMITTED",
+        needsHuman ? "HUMAN_INPUT_REQUESTED" : "TURN_COMMITTED",
         {
           turn: n.turn,
           actor,
           action: action.type,
           status,
           version: round,
-          ...(action.type === "REQUEST_HUMAN"
-            ? { question: action.content }
+          ...(needsHuman
+            ? {
+                question:
+                  action.type === "REJECT"
+                    ? `${action.content} What would you change to make the plan work?`
+                    : action.content,
+              }
             : {}),
         },
       );

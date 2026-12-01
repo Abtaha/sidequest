@@ -75,8 +75,11 @@ test("real authentication, onboarding, saved memories, discovery and session rec
     .getByRole("button", { name: "People", exact: true })
     .first()
     .click();
+  await page
+    .getByRole("searchbox", { name: "Search by name" })
+    .fill("Synthetic Scout User 1");
   await expect(
-    page.getByRole("heading", { name: "Synthetic Scout User 1", exact: true }),
+    page.getByRole("article", { name: "Synthetic Scout User 1", exact: true }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "Discover", exact: true })

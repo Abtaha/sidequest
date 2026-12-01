@@ -235,7 +235,9 @@ export class EventAgent {
         ]),
         ...(constraints.windows ?? []),
       ];
-      const hour = 60 * 60 * 1000;
+      // "movies" marks a cinema outing in the catalog, with a film selected later.
+      // The short-film fixtures and group meetups have their own shorter slots.
+      const duration = (activity.tags.includes("movies") ? 120 : 60) * 60_000;
       const starts = [
         +activity.start,
         ...windows.map((w) => +new Date(w.start)),
@@ -243,7 +245,7 @@ export class EventAgent {
       if (includeLaterSlots) {
         starts.push(
           ...[+activity.end, ...windows.map((w) => +new Date(w.end))]
-            .map((end) => Math.min(end, +activity.end) - hour)
+            .map((end) => Math.min(end, +activity.end) - duration)
             .sort((a, b) => b - a),
         );
       }
@@ -256,7 +258,7 @@ export class EventAgent {
           activityId: activity.id,
           catalogHash: activityHash(activity),
           start: actualStart.toISOString(),
-          end: new Date(start + hour).toISOString(),
+          end: new Date(start + duration).toISOString(),
           participantIds: participants.map((p) => p.userId),
         };
         try {
@@ -343,6 +345,8 @@ export class EventAgent {
             ? [
                 {
                   listingIndex: index + 1,
+                  title: lead.title,
+                  venue: lead.venue,
                   start,
                   durationMinutes: meetupDurationMinutes,
                 },

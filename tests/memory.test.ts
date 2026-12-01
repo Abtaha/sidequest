@@ -8,7 +8,10 @@ import { NegotiationService } from "../src/server/sidequest/negotiation";
 import { ScoutService } from "../src/server/sidequest/scout";
 import { boundary } from "../src/server/sidequest/model";
 import * as s from "../src/server/db/schema";
-import type { Candidate } from "../src/server/sidequest/types";
+import {
+  extractionSchema,
+  type Candidate,
+} from "../src/server/sidequest/types";
 let fixture: Awaited<ReturnType<typeof database>>;
 let model: QueueModel, memory: MemoryService, scout: ScoutService;
 const uid = "memory-user";
@@ -88,11 +91,12 @@ describe("persistent memory", () => {
         }),
         candidate("Prefers inexpensive activities", "budget:preference", {
           category: "PREFERENCE",
-          evidence: "inexpensive activities",
+          evidence: "I love inexpensive activities",
         }),
       ],
     });
     const saved = await memory.extract(uid, message.id);
+    expect(model.inputs[0]?.promptSchema).toBe(extractionSchema);
     expect(saved).toHaveLength(3);
     expect(saved[0]!.sourceMessageId).toBe(message.id);
   });
@@ -287,6 +291,9 @@ describe("persistent memory", () => {
     );
     const result = await scout.send(uid, { content, requestId: randomUUID() });
     expect(result.planningQuestId).toBeDefined();
+    expect(model.inputs[1]?.data).toMatchObject({
+      savedMemories: ["indie music"],
+    });
     expect((await memory.retrieve(uid)).map((item) => item.key)).toEqual([
       "interest:indie",
     ]);

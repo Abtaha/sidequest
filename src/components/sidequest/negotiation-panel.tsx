@@ -4,6 +4,25 @@ import { api } from "@/trpc/react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { localDateValue, statusLabel } from "@/lib/sidequest-data";
+
+const proposalActions: Partial<Record<string, string>> = {
+  PROPOSE: "proposed",
+  COUNTER: "countered with",
+  ACCEPT: "accepted",
+  REJECT: "rejected",
+};
+const seoulSlot = new Intl.DateTimeFormat("en-KR", {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "Asia/Seoul",
+});
+const ambiguousVoteText =
+  /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}|\d{1,2}\s*[ap]\.?m\.?|UTC|KST|your user)\b/iu;
+
+function proposalTime(plan: { start: string; end: string }) {
+  return `${seoulSlot.formatRange(new Date(plan.start), new Date(plan.end))} KST`;
+}
+
 export function NegotiationPanel({
   id,
   userId,
@@ -183,10 +202,7 @@ export function NegotiationPanel({
                 <h2 className="mt-2 text-xl font-semibold">
                   {proposal.activitySnapshot.title}
                 </h2>
-                <p className="mt-3 text-sm">
-                  {new Date(proposal.plan.start).toLocaleString()} –{" "}
-                  {new Date(proposal.plan.end).toLocaleTimeString()}
-                </p>
+                <p className="mt-3 text-sm">{proposalTime(proposal.plan)}</p>
                 <p className="mt-2 text-sm">
                   {proposal.activitySnapshot.location} · ₩
                   {proposal.activitySnapshot.cost.toLocaleString()}/person
@@ -194,6 +210,11 @@ export function NegotiationPanel({
                 {proposal.activitySnapshot.selfOrganized && (
                   <p className="mt-2 text-sm text-[#627067]">
                     Group-organized outing · check access to the meeting point.
+                  </p>
+                )}
+                {proposal.activitySnapshot.tags.includes("movies") && (
+                  <p className="mt-2 text-sm text-[#627067]">
+                    Cinema outing · choose the film and screening separately.
                   </p>
                 )}
                 {proposal.plan.outing?.reference && (
@@ -386,21 +407,23 @@ export function NegotiationPanel({
               </p>
               <div role="log" aria-live="polite" className="mt-4 space-y-3">
                 {messages.data?.map((message) => {
-                  const changedProposal =
-                    message.type === "PROPOSE" || message.type === "COUNTER"
-                      ? n.proposals.find(
-                          (proposal) => proposal.id === message.proposalId,
-                        )
-                      : undefined;
+                  const verb = proposalActions[message.type];
+                  const messageProposal = verb
+                    ? n.proposals.find(
+                        (proposal) => proposal.id === message.proposalId,
+                      )
+                    : undefined;
+                  const sender = names.get(message.senderId);
+                  const by = sender ? `${sender}’s Scout` : "A Scout";
                   return (
                     <article
                       key={message.id}
                       className="rounded-xl bg-[#eef2e8] p-4"
                     >
                       <p className="text-xs font-semibold">
-                        {names.get(message.senderId) ?? "Scout"} →{" "}
-                        {names.get(message.recipientId) ?? "Scout"} ·{" "}
-                        {message.type}
+                        {messageProposal
+                          ? `${by} ${verb} v${messageProposal.version}`
+                          : `${sender ?? "Scout"} → ${names.get(message.recipientId) ?? "Scout"} · ${message.type}`}
                       </p>
                       {Array.isArray(message.payload?.changes) &&
                       message.payload.changes.length > 0 ? (
@@ -417,18 +440,27 @@ export function NegotiationPanel({
                           </p>
                         )
                       )}
-                      {changedProposal && (
+                      {messageProposal && (
                         <p className="mt-1 text-xs text-[#627067]">
-                          v{changedProposal.version} ·{" "}
-                          {changedProposal.activitySnapshot.title} ·{" "}
-                          {new Date(
-                            changedProposal.plan.start,
-                          ).toLocaleString()}
+                          {messageProposal.activitySnapshot.title} ·{" "}
+                          {proposalTime(messageProposal.plan)}
                         </p>
                       )}
-                      <p className="mt-2 text-sm leading-6 whitespace-pre-wrap">
-                        {message.content}
-                      </p>
+                      {messageProposal &&
+                      ambiguousVoteText.test(message.content) ? (
+                        <details className="mt-2 text-sm">
+                          <summary className="cursor-pointer text-[#627067]">
+                            Original Scout message
+                          </summary>
+                          <p className="mt-1 leading-6 whitespace-pre-wrap">
+                            {message.content}
+                          </p>
+                        </details>
+                      ) : (
+                        <p className="mt-2 text-sm leading-6 whitespace-pre-wrap">
+                          {message.content}
+                        </p>
+                      )}
                     </article>
                   );
                 })}

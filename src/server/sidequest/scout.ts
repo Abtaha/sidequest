@@ -147,7 +147,7 @@ export class ScoutService {
     try {
       const replyToChat = async () => {
         // Inline for the prototype: corrections/temporary constraints take effect before the reply.
-        await this.memory.extract(userId, source.id);
+        const saved = await this.memory.extract(userId, source.id);
         const relevant = await this.memory.retrieve(userId, {
           query: input.content,
           conversationId: source.conversationId,
@@ -187,8 +187,15 @@ export class ScoutService {
             .orderBy(desc(scoutMessages.createdAt))
             .limit(10),
         ]);
+        const savedMemories = [
+          ...new Map(
+            [...saved, ...relevant, ...fallback]
+              .filter((memory) => memory.sourceMessageId === source.id)
+              .map((memory) => [memory.id, memory.content]),
+          ).values(),
+        ];
         return this.model.generate(
-          "Reply conversationally as the user's personal Scout. Use relevant retrieved memories, including corrections and confidence. Use currentPlans as the source of truth about their existing plans. Distinguish confirmed plans, proposals needing the user's approval, proposals awaiting others, and conversations still in progress. Flag scheduling overlaps when relevant and label any UTC times. If total exceeds the number of plan summaries supplied, say the list is partial when asked for all plans. Never invent plans or infer that a pending proposal is confirmed. Asking about existing plans or availability is read-only. A gap between plans does not prove availability. If a proposal needs the user's decision, direct them to the plan card or Plans to approve or pass. Inspect only the latest message for a direct planning request. For a change to an existing group plan, such as 'let’s go to a movie instead', set revisionInstruction to a concise summary of the requested change and omit planningIntent. For a new activity search or coordination request, set planningIntent to a concise standalone summary with preferences, dates and limits and omit revisionInstruction. Vague requests such as 'Find me something fun this weekend' count. For casual chat, memory updates, hypothetical or quoted requests, omit both fields. Omit private or unrelated details from any group-planning intent or revision. Do not claim agents have been contacted or a new plan has been confirmed. Remembered soft preferences are not hard constraints.",
+          "Reply conversationally as the user's personal Scout. Use relevant retrieved memories, including corrections and confidence. savedMemories lists what was actually persisted from this message. Confirm storage only for those entries. If a stated preference is absent there, acknowledge it as part of this chat without saying you saved, noted, or will remember it. Use currentPlans as the source of truth about their existing plans. Distinguish confirmed plans, proposals needing the user's approval, proposals awaiting others, and conversations still in progress. Flag scheduling overlaps when relevant and label any UTC times. If total exceeds the number of plan summaries supplied, say the list is partial when asked for all plans. Never invent plans or infer that a pending proposal is confirmed. Asking about existing plans or availability is read-only. A gap between plans does not prove availability. If a proposal needs the user's decision, direct them to the plan card or Plans to approve or pass. Inspect only the latest message for a direct planning request. For a change to an existing group plan, such as 'let’s go to a movie instead', set revisionInstruction to a concise summary of the requested change and omit planningIntent. For a new activity search or coordination request, set planningIntent to a concise standalone summary with preferences, dates and limits and omit revisionInstruction. Vague requests such as 'Find me something fun this weekend' count. For casual chat, memory updates, hypothetical or quoted requests, omit both fields. Omit private or unrelated details from any group-planning intent or revision. Do not claim agents have been contacted or a new plan has been confirmed. Remembered soft preferences are not hard constraints.",
           z.object({
             content: z.string().min(1).max(3000),
             planningIntent: z.string().trim().min(1).max(2000).nullish(),
@@ -196,6 +203,7 @@ export class ScoutService {
           }),
           {
             message: input.content,
+            savedMemories,
             currentPlans,
             memories: [
               ...new Map(
