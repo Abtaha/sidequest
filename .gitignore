@@ -46,6 +46,7 @@ yarn-error.log*
 .idea
 
 # Local design inspection and verification artifacts
+/.artifacts/
 /.reference/
 
 /.playwright-mcp/
