@@ -226,6 +226,56 @@ it("passes shared interest categories to the Event Agent and creates a meetup li
   }
 });
 
+it("proposes an explicitly named catalog slot without asking the model to select the time", async () => {
+  const { db, close, service, model } = await scenario();
+  try {
+    const [museum] = await db
+      .insert(s.activities)
+      .values({
+        title: "National Science Museum visit",
+        location: "Daejeon",
+        description: "Test fixture",
+        category: "ART",
+        tags: ["museum"],
+        cost: 0,
+        capacity: 5,
+        start: new Date(at(4)),
+        end: new Date(at(9)),
+        synthetic: false,
+      })
+      .returning();
+    const start = async (time: string) => {
+      const quest = await service.create(host, {
+        requestId: randomUUID(),
+        intent: `Propose the catalog National Science Museum visit at ${time} KST for one hour.`,
+        constraints: {},
+      });
+      return service.start(host, quest.id, [guest]);
+    };
+    const available = await start("3 PM");
+    await service.tick(available.id);
+    const [proposal] = await db
+      .select()
+      .from(s.proposals)
+      .where(eq(s.proposals.negotiationId, available.id));
+    expect(proposal?.plan).toMatchObject({
+      activityId: museum!.id,
+      start: at(6),
+      end: at(7),
+    });
+    expect((await service.load(available.id)).n.status).toBe("NEGOTIATING");
+    const closed = await start("7 PM");
+    expect(await service.run(host, closed.id)).toMatchObject({
+      status: "AWAITING_USER_INPUT",
+      activeProposalId: null,
+      calls: 0,
+    });
+    expect(model.inputs).toHaveLength(0);
+  } finally {
+    await close();
+  }
+});
+
 it("can move a catalog walk past its original window while preserving fixed organizer times", async () => {
   const { db, close, service, model, n } = await scenario();
   try {

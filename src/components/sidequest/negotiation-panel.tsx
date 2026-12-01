@@ -16,9 +16,6 @@ const seoulSlot = new Intl.DateTimeFormat("en-KR", {
   timeStyle: "short",
   timeZone: "Asia/Seoul",
 });
-const ambiguousVoteText =
-  /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}|\d{1,2}\s*[ap]\.?m\.?|UTC|KST|your user)\b/iu;
-
 function proposalTime(plan: { start: string; end: string }) {
   return `${seoulSlot.formatRange(new Date(plan.start), new Date(plan.end))} KST`;
 }
@@ -446,21 +443,9 @@ export function NegotiationPanel({
                           {proposalTime(messageProposal.plan)}
                         </p>
                       )}
-                      {messageProposal &&
-                      ambiguousVoteText.test(message.content) ? (
-                        <details className="mt-2 text-sm">
-                          <summary className="cursor-pointer text-[#627067]">
-                            Original Scout message
-                          </summary>
-                          <p className="mt-1 leading-6 whitespace-pre-wrap">
-                            {message.content}
-                          </p>
-                        </details>
-                      ) : (
-                        <p className="mt-2 text-sm leading-6 whitespace-pre-wrap">
-                          {message.content}
-                        </p>
-                      )}
+                      <p className="mt-2 text-sm leading-6 whitespace-pre-wrap">
+                        {message.content}
+                      </p>
                     </article>
                   );
                 })}

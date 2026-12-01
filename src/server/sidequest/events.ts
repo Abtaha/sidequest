@@ -7,7 +7,13 @@ import { type Model } from "./model";
 import { z } from "zod";
 import { interestTerms } from "./discovery";
 import { activityLabels } from "./activity-labels";
-import { organize, outingActivity, seoulDate, sharedWindows } from "./outing";
+import {
+  organize,
+  outingActivity,
+  seoulDate,
+  sharedWindows,
+  specificTimeChange,
+} from "./outing";
 import {
   eventTopics,
   type EventLead,
@@ -17,6 +23,7 @@ import {
 type OptionSelection = {
   query?: string;
   acceptPlan?: (plan: Plan) => boolean;
+  exactStart?: string;
 };
 const meetupDurationMinutes = 30;
 
@@ -199,6 +206,46 @@ export class EventAgent {
       .orderBy(activities.start)
       .limit(100);
   }
+  async requestedCatalogSlot(
+    intent: string,
+    participants: Participant[],
+    constraints: Constraints,
+  ) {
+    const request =
+      /^(?:please\s+)?(?:(?:propose|plan|choose)\s+)?(?:the\s+)?(?:catalog\s+)?(.+?)\s+at\s+(\d{1,2}(?::[0-5]\d)?\s*(?:[ap]\.?m\.?)?\s*(?:kst)?)(?:\s+for\s+(?:one|1)\s+hour)?[.!?]*$/iu.exec(
+        intent.trim(),
+      );
+    if (!request?.[1] || !request[2]) return;
+    const title = request[1].toLowerCase();
+    const clock = `at ${request[2].trim()}`;
+    const rows = (await this.catalog(constraints)).filter(
+      (activity) => activityLabels(activity).title.toLowerCase() === title,
+    );
+    if (!rows.length) return;
+    for (const activity of rows) {
+      const exactStart = specificTimeChange(
+        clock,
+        activity.start.toISOString(),
+      );
+      if (!exactStart) return;
+      const [slot] = this.optionsFor(
+        [activity],
+        participants,
+        constraints,
+        false,
+        {
+          exactStart,
+        },
+      );
+      if (
+        slot &&
+        (!/\bfor\s+(?:one|1)\s+hour\b/iu.test(intent) ||
+          Date.parse(slot.plan.end) - Date.parse(slot.plan.start) === 3_600_000)
+      )
+        return { slot };
+    }
+    return { slot: null };
+  }
   optionsFor(
     rows: (typeof activities.$inferSelect)[],
     participants: Participant[],
@@ -250,9 +297,10 @@ export class EventAgent {
         );
       }
       let firstSlot: Plan | undefined;
-      for (const start of new Set(
-        starts.map((start) => Math.max(start, +activity.start)),
-      )) {
+      const choices = selection.exactStart
+        ? [Date.parse(selection.exactStart)]
+        : [...new Set(starts.map((start) => Math.max(start, +activity.start)))];
+      for (const start of choices) {
         const actualStart = new Date(start);
         const plan: Plan = {
           activityId: activity.id,

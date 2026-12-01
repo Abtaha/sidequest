@@ -173,11 +173,6 @@ test("participants approve independently, revise and decline while another accou
     await expect(
       acceptance.getByText(`${activityTitle} · ${slot} KST`, { exact: true }),
     ).toBeVisible();
-    await expect(acceptance.getByText("Original Scout message")).toBeVisible();
-    await expect(
-      acceptance.getByText("Your user can make it at 00:00 UTC."),
-    ).toBeHidden();
-    await acceptance.getByText("Original Scout message").click();
     await expect(
       acceptance.getByText("Your user can make it at 00:00 UTC."),
     ).toBeVisible();

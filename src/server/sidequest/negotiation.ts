@@ -648,22 +648,35 @@ export class NegotiationService {
             .where(eq(s.negotiations.id, id));
           return true;
         });
-      if (!needAvailability && !requestedStart && !(await reserveCall())) {
-        const fresh = await this.load(id);
-        if (fresh.n.turn === n.turn && !fresh.n.pendingAction)
-          return this.fail(id, n.turn, "RESOURCE_BUDGET_EXHAUSTED");
-        return running.includes(fresh.n.status);
-      }
       let stage = "prepare_context";
       try {
         const proposedHashes = new Set(proposals.map((p) => p.hash));
         const eventAgent = new EventAgent(this.db, this.model);
+        const catalogRequest =
+          !needAvailability && !revision && !n.round && n.turn === 0
+            ? await eventAgent.requestedCatalogSlot(
+                quest.intent,
+                members,
+                quest.constraints,
+              )
+            : undefined;
+        if (
+          !needAvailability &&
+          !requestedStart &&
+          !catalogRequest &&
+          !(await reserveCall())
+        ) {
+          const fresh = await this.load(id);
+          if (fresh.n.turn === n.turn && !fresh.n.pendingAction)
+            return this.fail(id, n.turn, "RESOURCE_BUDGET_EXHAUSTED");
+          return running.includes(fresh.n.status);
+        }
         const priorActivity =
           move && priorProposal
             ? await eventAgent.activityFor(conversation.id, priorProposal.plan)
             : undefined;
         const options =
-          needAvailability || requestedStart
+          needAvailability || requestedStart || catalogRequest
             ? []
             : await eventAgent.options(
                 members,
@@ -806,21 +819,25 @@ export class NegotiationService {
               ? "Could you clarify the planning limits that still need a specific time or budget?"
               : "I couldn’t find a time everyone has available. Can you update your availability or suggest a different day?",
           );
-        } else if (requestedStart) {
-          action = options[0]
+        } else if (requestedStart || catalogRequest) {
+          const slot = catalogRequest ? catalogRequest.slot : options[0];
+          action = slot
             ? {
                 type: "PROPOSE",
                 focus: "TIME",
                 recipientId: conversation.participants.find(
                   (member) => member !== actor,
                 )!,
-                content:
-                  "My user asked for a different time. Could everyone make the updated slot?",
-                plan: options[0].plan,
+                content: catalogRequest
+                  ? "My user chose this activity and time. Does it work for your user?"
+                  : "My user asked for a different time. Could everyone make the updated slot?",
+                plan: slot.plan,
                 proposalHash: null,
               }
             : askHuman(
-                "I couldn’t move the same activity to that time for everyone. Would a different time or activity work?",
+                catalogRequest
+                  ? "That catalog activity isn’t available at the requested time for everyone. Would a different time or activity work?"
+                  : "I couldn’t move the same activity to that time for everyone. Would a different time or activity work?",
               );
         } else if (
           move &&
