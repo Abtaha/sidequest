@@ -96,7 +96,7 @@ export function readNamedHangout(message: string) {
     names.some(
       (name) =>
         !/^[\p{L}][\p{L}\p{M}.'’ -]{0,79}$/u.test(name) ||
-        /\b(?:some(?:one|body)?|any(?:one|body)?|people|friends|classmates|everyone|them|others?|my|a|the|on|after|before|at|for|live|music|food|dogs?|budget)\b/iu.test(
+        /\b(?:some(?:one|body)?|any(?:one|body)?|people|friends|classmates|everyone|them|others?|my|a|the|on|after|before|at|for|live|music|food|dogs?|budget|tickets?|seats?|parking|admission|discounts?|subtitles|snacks?|options?)\b/iu.test(
           name,
         ),
     )

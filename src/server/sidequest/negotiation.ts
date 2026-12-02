@@ -791,6 +791,39 @@ export class NegotiationService {
           )
           .orderBy(desc(s.negotiationEvents.createdAt))
           .limit(1);
+        const gamesRequested = /\b(?:board|card) games?\b/iu.test(query);
+        const matchesRequest = (title: string) =>
+          !gamesRequested || /\b(?:board|card) games?\b/iu.test(title);
+        const knownMeetups = advice?.detail.result;
+        const hasNearbyMeetup = Boolean(
+          knownMeetups &&
+          typeof knownMeetups === "object" &&
+          "meetupOptions" in knownMeetups &&
+          Array.isArray(knownMeetups.meetupOptions) &&
+          knownMeetups.meetupOptions.some(
+            (option: unknown) =>
+              option &&
+              typeof option === "object" &&
+              "title" in option &&
+              typeof option.title === "string" &&
+              matchesRequest(option.title),
+          ),
+        );
+        const casual =
+          !needAvailability &&
+          advice &&
+          !revision &&
+          !proposal &&
+          !n.round &&
+          !hasNearbyMeetup &&
+          !options.some(({ activity }) => matchesRequest(activity.title))
+            ? eventAgent.suggestCasualOuting(
+                conversation.id,
+                query,
+                members,
+                quest.constraints,
+              )
+            : undefined;
         const input: Turn = {
           userId: actor,
           conversationId: conversation.id,
@@ -852,7 +885,13 @@ export class NegotiationService {
         };
         const chooseAction = async () => {
           const result = await generateAction(input);
-          if (result.action) return result.action;
+          if (result.action) {
+            if (advice && result.action.type === "CONSULT_EVENTS")
+              return askHuman(
+                "I’ve checked nearby events. Would a different activity or time work for you?",
+              );
+            return result.action;
+          }
           log(
             result.retryOptionSelection
               ? "scout_option_unresolved"
@@ -865,7 +904,11 @@ export class NegotiationService {
           );
           if (await reserveCall()) {
             const retry = await generateAction({ ...input, ...result });
-            if (retry.action) return retry.action;
+            if (
+              retry.action &&
+              (!advice || retry.action.type !== "CONSULT_EVENTS")
+            )
+              return retry.action;
           }
           return askHuman(
             "We couldn’t agree on an option. Would a different time or activity work for you?",
@@ -880,6 +923,18 @@ export class NegotiationService {
               ? "Could you clarify the planning limits that still need a specific time or budget?"
               : "I couldn’t find a time everyone has available. Can you update your availability or suggest a different day?",
           );
+        } else if (casual) {
+          action = {
+            type: "PROPOSE",
+            focus: "ACTIVITY",
+            recipientId: conversation.participants.find(
+              (member) => member !== actor,
+            )!,
+            content:
+              "We have a shared time. Could a group-organized outing work for everyone?",
+            plan: casual,
+            proposalHash: null,
+          };
         } else if (requestedStart || catalogRequest) {
           const slot = catalogRequest ? catalogRequest.slot : options[0];
           action = slot

@@ -88,6 +88,78 @@ export class EventAgent {
     return organize(conversationId, outing, start, participants, constraints);
   }
 
+  suggestCasualOuting(
+    conversationId: string,
+    intent: string,
+    participants: Participant[],
+    constraints: Constraints,
+  ) {
+    if (
+      /\b(?:indoors?|inside|book|reserve|reservation|tickets?)\b/iu.test(intent)
+    )
+      return;
+    const games = /\b(?:board|card) games?\b/iu.test(intent);
+    if (
+      !games &&
+      !/\b(?:hang ?out|something fun|(?:a|for a) walk|go walking)\b/iu.test(
+        intent,
+      )
+    )
+      return;
+    if (
+      [
+        constraints,
+        ...participants.flatMap(
+          ({ constraints, session, memoryConstraints = [] }) => [
+            constraints,
+            session,
+            ...memoryConstraints,
+          ],
+        ),
+      ].some((rule) =>
+        rule.excludedTags?.some((tag) => /^outdoors?$/iu.test(tag)),
+      )
+    )
+      return;
+
+    const durationMinutes = 30;
+    const minute = 60_000;
+    const earliest =
+      Math.ceil((Date.now() + 15 * minute) / (15 * minute)) * 15 * minute;
+    for (const window of sharedWindows(participants, constraints)) {
+      const day = seoulDate(Math.max(earliest, Date.parse(window.start)));
+      const start = Math.max(
+        earliest,
+        Date.parse(window.start),
+        Date.parse(`${day}T09:00:00+09:00`),
+      );
+      const end = Math.min(
+        Date.parse(window.end),
+        Date.parse(`${day}T18:00:00+09:00`),
+      );
+      if (end - start < durationMinutes * minute) continue;
+      try {
+        // Public plaza. This is an outing the group can organize, with no venue reservation.
+        return this.createOuting(
+          conversationId,
+          {
+            title: games
+              ? "Bring-your-own board games at EXPO Plaza"
+              : "A walk around Daejeon EXPO Plaza",
+            location: "Daejeon EXPO Plaza, 169 Dunsan-daero",
+            kind: games ? "CASUAL_GAMES" : "WALK",
+            durationMinutes,
+          },
+          new Date(start).toISOString(),
+          participants,
+          constraints,
+        );
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+      }
+    }
+  }
+
   createListingMeetup(
     conversationId: string,
     listing: EventLead,

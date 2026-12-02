@@ -25,7 +25,10 @@ const outing = {
   durationMinutes: 60,
 } as const;
 
-async function scenario(nearby?: NearbyLookup) {
+async function scenario(
+  nearby?: NearbyLookup,
+  intent = "Find a relaxed outing in Daejeon",
+) {
   const fixture = await database();
   const { db } = fixture;
   const model = Object.assign(new QueueModel([]), { structuredReviews: true });
@@ -63,7 +66,7 @@ async function scenario(nearby?: NearbyLookup) {
     }
     const quest = await service.create(host, {
       requestId: randomUUID(),
-      intent: "Find a relaxed outing in Daejeon",
+      intent,
       constraints: {},
     });
     const n = await service.start(host, quest.id);
@@ -348,6 +351,62 @@ it("can move a catalog walk past its original window while preserving fixed orga
           .where(eq(s.activities.id, walk!.id))
       )[0]?.end.toISOString(),
     ).toBe(at(6));
+  } finally {
+    await close();
+  }
+});
+
+it("offers group-organized board games after one empty search and keeps human approval", async () => {
+  let lookups = 0;
+  const { close, service, model, n } = await scenario(async () => {
+    lookups++;
+    return { status: "searched", leads: [] };
+  }, "Find a board game we can play together");
+  try {
+    model.replies.push(
+      {
+        type: "CONSULT_EVENTS",
+        content: "Look for board games.",
+        focus: "ACTIVITY",
+        review: null,
+      },
+      { content: "Board games work for my user.", focus: "FIT", review },
+      { content: "The proposed time fits.", focus: "FIT", review },
+    );
+    const state = await service.run(host, n.id);
+    expect(state.status).toBe("AWAITING_APPROVAL");
+    expect(state.activeProposalId).toBeTruthy();
+    expect(lookups).toBe(1);
+  } finally {
+    await close();
+  }
+});
+
+it("asks the human when a second lookup cannot advance a fixed event request", async () => {
+  let lookups = 0;
+  const { close, service, model, n } = await scenario(async () => {
+    lookups++;
+    return { status: "searched", leads: [] };
+  }, "Find a jazz concert with tickets");
+  try {
+    model.replies.push(
+      {
+        type: "CONSULT_EVENTS",
+        content: "Look for public listings.",
+        focus: "ACTIVITY",
+        review: null,
+      },
+      {
+        type: "CONSULT_EVENTS",
+        content: "Try another search for jazz.",
+        focus: "ACTIVITY",
+        review: null,
+      },
+    );
+    const state = await service.run(host, n.id);
+    expect(state.status).toBe("AWAITING_USER_INPUT");
+    expect(state.activeProposalId).toBeNull();
+    expect(lookups).toBe(1);
   } finally {
     await close();
   }
