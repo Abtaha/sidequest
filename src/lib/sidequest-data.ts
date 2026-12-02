@@ -4,35 +4,6 @@ export function localDateValue(date: Date) {
     .toISOString()
     .slice(0, 16);
 }
-export function datedAvailability(labels: string[], now = new Date()) {
-  const windows: { start: Date; end: Date }[] = [];
-  for (let day = 1; day <= 14; day++) {
-    const date = new Date(now);
-    date.setDate(date.getDate() + day);
-    const weekend = date.getDay() === 0 || date.getDay() === 6;
-    for (const label of labels) {
-      const hours =
-        label === "Weekends" && weekend
-          ? [9, 22]
-          : !weekend
-            ? (
-                {
-                  "Weekday mornings": [9, 12],
-                  "Weekday afternoons": [12, 18],
-                  "Weekday evenings": [18, 22],
-                } as Record<string, number[]>
-              )[label]
-            : undefined;
-      if (!hours) continue;
-      const start = new Date(date),
-        end = new Date(date);
-      start.setHours(hours[0]!, 0, 0, 0);
-      end.setHours(hours[1]!, 0, 0, 0);
-      windows.push({ start, end });
-    }
-  }
-  return windows;
-}
 export const categoryNames: Record<string, string> = {
   MUSIC: "Music",
   GAMES: "Games",

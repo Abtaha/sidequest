@@ -61,6 +61,11 @@ export default function SideQuestApp({
   const create = api.sidequest.create.useMutation(),
     start = api.sidequest.startNegotiation.useMutation();
   const [error, setError] = React.useState("");
+  const sendHomeMessage = api.scout.sendMessage.useMutation();
+  const [homeConversationId, setHomeConversationId] = React.useState<string>();
+  const homeRetry = React.useRef<{ content: string; requestId: string } | null>(
+    null,
+  );
   const resume = api.sidequest.resumeNegotiation.useMutation({
     onSuccess: () => {
       void utils.sidequest.invalidate();
@@ -250,6 +255,34 @@ export default function SideQuestApp({
       );
     }
   }
+  async function askScoutFromHome() {
+    const content = request.trim();
+    if (!content || sendHomeMessage.isPending || pending) return;
+    setError("");
+    if (homeRetry.current?.content !== content)
+      homeRetry.current = { content, requestId: crypto.randomUUID() };
+    try {
+      const result = await sendHomeMessage.mutateAsync(homeRetry.current);
+      setHomeConversationId(result.conversationId);
+      navigate("Scout");
+      void Promise.all([
+        utils.scout.invalidate(),
+        utils.memory.invalidate(),
+        utils.profile.invalidate(),
+      ]);
+      homeRetry.current = null;
+      setRequest("");
+      if (result.planningQuestId)
+        await startPlanning(result.planningQuestId, undefined, false);
+      if (result.revisedNegotiationId) run(result.revisedNegotiationId);
+    } catch (error) {
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Scout could not finish that request.",
+      );
+    }
+  }
   const queryError = catalog.error ?? peopleQuery.error ?? quests.error;
   return (
     <div className="min-h-screen bg-[#f5f6f1] text-[#17211b]">
@@ -298,17 +331,18 @@ export default function SideQuestApp({
             userName={userName}
             request={request}
             setRequest={setRequest}
-            onSubmit={() => void coordinate(request)}
+            onSubmit={() => void askScoutFromHome()}
             onNavigate={navigate}
             onSelect={setSelected}
             plans={confirmed}
             activities={activities}
             people={people}
-            busy={pending}
+            busy={pending || sendHomeMessage.isPending}
           />
         )}
         {activeView === "Scout" && (
           <ScoutView
+            initialConversationId={homeConversationId}
             userId={userId}
             userName={userName}
             plans={quests.data ?? []}

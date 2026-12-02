@@ -70,6 +70,10 @@ afterAll(async () => {
   await f.close();
 });
 beforeEach(async () => {
+  // Each case reuses the people and activity fixtures with a fresh plan history.
+  await f.db
+    .delete(s.sidequests)
+    .where(inArray(s.sidequests.ownerId, syntheticIds));
   model = new QueueModel([]);
   service = new NegotiationService(
     f.db,
@@ -1219,6 +1223,47 @@ it("preserves explicit group size when Scout summarizes a planning request", asy
     maxGroup: 3,
   });
   expect((await service.create(a, input)).id).toBe(first.id);
+});
+it("rechecks confirmed commitments before accepting an already proposed overlapping plan", async () => {
+  const first = await agree();
+  const quest = await service.create(a, {
+    intent: "A separate outing with the same group",
+    requestId: randomUUID(),
+    constraints: {},
+  });
+  const second = await service.start(a, quest.id, [b, c]);
+  const firstNegotiation = n;
+  n = second;
+  const competing = await agree();
+  n = firstNegotiation;
+  for (const person of [a, b, c]) {
+    await service.approve(person, { ...first, approved: true });
+  }
+  await expect(
+    service.approve(a, { ...competing, approved: true }),
+  ).rejects.toThrow("That time is no longer available for everyone");
+  expect((await service.load(first.negotiationId)).n.status).toBe("CONFIRMED");
+  expect((await service.load(competing.negotiationId)).n.status).toBe(
+    "AWAITING_APPROVAL",
+  );
+});
+it("keeps casual mentions read-only even when the model suggests starting a plan", async () => {
+  const memory = new MemoryService(f.db, model);
+  const scout = new ScoutService(f.db, model, memory, service);
+  model.replies.push(
+    { memories: [] },
+    {
+      content: "I'll look for a board game.",
+      planningIntent: "Find board games",
+      participantNames: ["Emma Kim"],
+    },
+  );
+  const reply = await scout.send(a, {
+    requestId: randomUUID(),
+    content: "Emma Kim and I talked about whether we like board games.",
+  });
+  expect(reply.planningQuestId).toBeUndefined();
+  expect(reply.revisedNegotiationId).toBeUndefined();
 });
 it("grounds Scout chat in the user's own and shared plans without including outsiders' plans", async () => {
   const original = await agree();

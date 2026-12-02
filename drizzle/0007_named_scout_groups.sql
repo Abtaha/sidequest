@@ -1,0 +1,1 @@
+ALTER TABLE "sq_sidequests" ADD COLUMN "requested_participants" jsonb;

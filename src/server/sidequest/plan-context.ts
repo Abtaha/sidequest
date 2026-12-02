@@ -4,9 +4,11 @@ import {
   approvals,
   negotiations,
   proposals,
+  proposalParticipants,
   sidequests,
   user,
 } from "../db/schema";
+import type { Plan } from "./types";
 import type { Store } from "./storage";
 import { activityLabels } from "./activity-labels";
 
@@ -125,4 +127,42 @@ export async function planningCommitmentsForScout(
           ? "approved, awaiting others"
           : "tentative",
   }));
+}
+
+export async function confirmedPlanWindows(
+  store: Store,
+  userIds: string[],
+  except: string | null,
+) {
+  const rows = await store
+    .select({
+      userId: proposalParticipants.userId,
+      start: sql<Plan["start"]>`${proposals.plan}->>'start'`,
+      end: sql<Plan["end"]>`${proposals.plan}->>'end'`,
+    })
+    .from(negotiations)
+    .innerJoin(proposals, eq(negotiations.activeProposalId, proposals.id))
+    .innerJoin(
+      proposalParticipants,
+      eq(proposalParticipants.proposalId, proposals.id),
+    )
+    .where(
+      and(
+        eq(negotiations.status, "CONFIRMED"),
+        inArray(proposalParticipants.userId, userIds),
+        except ? ne(negotiations.conversationId, except) : undefined,
+        sql`(${proposals.plan}->>'end')::timestamptz > now()`,
+      ),
+    );
+  const byUser = new Map<string, { start: string; end: string }[]>();
+  for (const { userId, start, end } of rows) {
+    if (!byUser.has(userId)) byUser.set(userId, []);
+    byUser
+      .get(userId)!
+      .push({
+        start: new Date(start).toISOString(),
+        end: new Date(end).toISOString(),
+      });
+  }
+  return byUser;
 }

@@ -327,6 +327,37 @@ export class EventAgent {
     }
     return [...options, ...later].slice(0, 8);
   }
+  async groupTopics(participants: Participant[], query: string) {
+    const memories = await this.store
+      .select({ userId: userMemories.userId, content: userMemories.content })
+      .from(userMemories)
+      .where(
+        and(
+          inArray(
+            userMemories.userId,
+            participants.map((p) => p.userId),
+          ),
+          inArray(userMemories.category, ["INTEREST", "PREFERENCE"]),
+          inArray(userMemories.scope, ["PERSISTENT", "TEMPORARY"]),
+          eq(userMemories.status, "ACTIVE"),
+          or(
+            isNull(userMemories.expiresAt),
+            gt(userMemories.expiresAt, new Date()),
+          ),
+        ),
+      )
+      .orderBy(desc(userMemories.updatedAt));
+    const interests = new Map(
+      participants.map((p) => [
+        p.userId,
+        memories
+          .filter((m) => m.userId === p.userId)
+          .slice(0, 12)
+          .map((m) => m.content),
+      ]),
+    );
+    return eventTopics(interests, query);
+  }
   async consult(
     participants: Participant[],
     constraints: Constraints,
@@ -335,35 +366,10 @@ export class EventAgent {
     groupIntent = "",
   ) {
     if (nearby) {
-      const memories = await this.store
-        .select({ userId: userMemories.userId, content: userMemories.content })
-        .from(userMemories)
-        .where(
-          and(
-            inArray(
-              userMemories.userId,
-              participants.map((p) => p.userId),
-            ),
-            inArray(userMemories.category, ["INTEREST", "PREFERENCE"]),
-            inArray(userMemories.scope, ["PERSISTENT", "TEMPORARY"]),
-            eq(userMemories.status, "ACTIVE"),
-            or(
-              isNull(userMemories.expiresAt),
-              gt(userMemories.expiresAt, new Date()),
-            ),
-          ),
-        )
-        .orderBy(desc(userMemories.updatedAt));
-      const interests = new Map(
-        participants.map((p) => [
-          p.userId,
-          memories
-            .filter((m) => m.userId === p.userId)
-            .slice(0, 12)
-            .map((m) => m.content),
-        ]),
+      const topics = await this.groupTopics(
+        participants,
+        `${groupIntent} ${query}`,
       );
-      const topics = eventTopics(interests, `${groupIntent} ${query}`);
       const windows = sharedWindows(participants, constraints);
       const first = windows[0]?.start;
       const dates = first

@@ -5,6 +5,12 @@ import { useRouter } from "next/navigation";
 import { api, type RouterOutputs } from "@/trpc/react";
 import { authClient } from "@/server/better-auth/client";
 import { localDateValue } from "@/lib/sidequest-data";
+import {
+  clockMinutes,
+  formatWeeklyTime,
+  weekdays,
+  weeklyAvailabilitySchema,
+} from "@/lib/weekly-availability";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
@@ -60,7 +66,28 @@ function SettingsForm({
         end: localDateValue(w.end),
       })),
     ),
+    [weekly, setWeekly] = React.useState(() =>
+      profile.weeklyAvailability.map((window) => ({
+        day: window.day,
+        start: formatWeeklyTime(window.start),
+        end: formatWeeklyTime(window.end),
+      })),
+    ),
     [error, setError] = React.useState("");
+  const [initialSchedule] = React.useState(() => ({
+    weekly,
+    windows,
+    savedWeekly: profile.weeklyAvailability,
+    savedDates: data.availability.map(({ start, end }) => ({ start, end })),
+  }));
+  function updateWeekly(
+    index: number,
+    change: Partial<(typeof weekly)[number]>,
+  ) {
+    setWeekly((rows) =>
+      rows.map((row, i) => (i === index ? { ...row, ...change } : row)),
+    );
+  }
   const saveProfile = api.profile.update.useMutation(),
     saveAvailability = api.profile.updateAvailability.useMutation();
   const busy = saveProfile.isPending || saveAvailability.isPending;
@@ -86,7 +113,33 @@ function SettingsForm({
           );
           return;
         }
+        const recurring = weeklyAvailabilitySchema.safeParse(
+          weekly.map((window) => ({
+            day: window.day,
+            start: clockMinutes(window.start),
+            end: clockMinutes(window.end),
+          })),
+        );
+        if (!recurring.success) {
+          setError("Each weekly window needs a valid start and a later end.");
+          return;
+        }
         try {
+          const changedWeekly =
+            JSON.stringify(weekly) !== JSON.stringify(initialSchedule.weekly);
+          const changedDates =
+            JSON.stringify(windows) !== JSON.stringify(initialSchedule.windows);
+          if (changedWeekly || changedDates)
+            await saveAvailability.mutateAsync({
+              windows: changedDates ? parsed : undefined,
+              expectedWindows: changedDates
+                ? initialSchedule.savedDates
+                : undefined,
+              weeklyAvailability: changedWeekly ? recurring.data : undefined,
+              expectedWeeklyAvailability: changedWeekly
+                ? initialSchedule.savedWeekly
+                : undefined,
+            });
           await saveProfile.mutateAsync({
             discoverable,
             openDiscovery,
@@ -97,7 +150,6 @@ function SettingsForm({
               maxCost: maxCost === "" ? undefined : Number(maxCost),
             },
           });
-          await saveAvailability.mutateAsync({ windows: parsed });
           await Promise.all([
             utils.profile.invalidate(),
             utils.people.invalidate(),
@@ -173,11 +225,86 @@ function SettingsForm({
       </label>
       <fieldset>
         <legend className="text-sm font-semibold">
-          Exact availability (your local timezone)
+          Weekly availability (Korea time)
         </legend>
         <p className="mt-2 text-xs text-[#627067]">
-          Only these dated windows may be proposed. An empty calendar prevents
-          new proposals.
+          These times repeat every week. You can also tell Scout “I’m free
+          weekdays from 2 to 6 pm.”
+        </p>
+        {weekly.map((window, index) => (
+          <div
+            key={index}
+            className="mt-3 flex flex-wrap items-end gap-2 rounded-xl border p-3"
+          >
+            <label className="text-xs">
+              Day
+              <select
+                className="mt-1 block rounded border p-2"
+                value={window.day}
+                onChange={(event) =>
+                  updateWeekly(index, { day: Number(event.target.value) })
+                }
+              >
+                {weekdays.map((day, i) => (
+                  <option key={day} value={i + 1}>
+                    {day}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs">
+              Start
+              <input
+                required
+                type="time"
+                className="mt-1 block rounded border p-2"
+                value={window.start}
+                onChange={(event) =>
+                  updateWeekly(index, { start: event.target.value })
+                }
+              />
+            </label>
+            <label className="text-xs">
+              End
+              <input
+                required
+                type="time"
+                className="mt-1 block rounded border p-2"
+                value={window.end}
+                onChange={(event) =>
+                  updateWeekly(index, { end: event.target.value })
+                }
+              />
+            </label>
+            <button
+              type="button"
+              className="p-2 text-xs text-red-700"
+              onClick={() =>
+                setWeekly((rows) => rows.filter((_, i) => i !== index))
+              }
+            >
+              Remove weekly window
+            </button>
+          </div>
+        ))}
+        <Button
+          design
+          type="button"
+          disabled={weekly.length >= 30}
+          onClick={() =>
+            setWeekly((rows) => [...rows, { day: 1, start: "", end: "" }])
+          }
+          className="mt-3 rounded-xl border px-4 py-2 text-xs"
+        >
+          Add weekly window
+        </Button>
+      </fieldset>
+      <fieldset>
+        <legend className="text-sm font-semibold">
+          Additional dates (your local timezone)
+        </legend>
+        <p className="mt-2 text-xs text-[#627067]">
+          Add one-off times alongside your weekly schedule.
         </p>
         <div className="mt-3 space-y-3">
           {windows.map((window, index) => (

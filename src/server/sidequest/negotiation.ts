@@ -1,4 +1,5 @@
 import { Mailbox } from "./mailbox";
+import { upcomingWeeklyWindows } from "@/lib/weekly-availability";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -54,6 +55,8 @@ import {
   rankCandidatesByInterest,
   requestedGroupSize,
 } from "./discovery";
+import { confirmedPlanWindows } from "./plan-context";
+import { readNamedHangout, resolveNamedGroup } from "./named-planning";
 export const defaultLimits = {
   messages: 20,
   rounds: 3,
@@ -125,6 +128,7 @@ export class NegotiationService {
     ids: string[],
     overrides: Record<string, Constraints>,
     store: Store = this.db,
+    exceptConversation?: string | null,
   ): Promise<Participant[]> {
     const profiles = await store
       .select()
@@ -166,33 +170,58 @@ export class NegotiationService {
           ),
         ),
       );
-    return ids.map((userId) => ({
-      ...profiles.find((p) => p.userId === userId)!,
-      userId,
-      friendIds: friendships.flatMap((friendship) =>
-        friendship.firstId === userId
-          ? [friendship.secondId]
-          : friendship.secondId === userId
-            ? [friendship.firstId]
-            : [],
-      ),
-      session: overrides[userId] ?? {},
-      windows: windows
-        .filter((w) => w.userId === userId)
-        .map((w) => ({
-          start: w.start.toISOString(),
-          end: w.end.toISOString(),
-        })),
-      unresolvedConstraints: hard.some(
-        (m) => m.userId === userId && !parseMemoryConstraint(m.value),
-      ),
-      memoryConstraints: hard
-        .filter((m) => m.userId === userId)
-        .flatMap((m) => {
-          const c = parseMemoryConstraint(m.value);
-          return c ? [c] : [];
-        }),
-    }));
+    const now = new Date();
+    // Confirmation and proposal writes hold the same sorted profile locks while reading commitments.
+    const busy =
+      exceptConversation !== undefined
+        ? await confirmedPlanWindows(store, ids, exceptConversation)
+        : undefined;
+    return ids.map((userId) => {
+      const profile = profiles.find((p) => p.userId === userId)!;
+      return {
+        ...profile,
+        userId,
+        friendIds: friendships.flatMap((friendship) =>
+          friendship.firstId === userId
+            ? [friendship.secondId]
+            : friendship.secondId === userId
+              ? [friendship.firstId]
+              : [],
+        ),
+        session: overrides[userId] ?? {},
+        windows: (busy?.get(userId) ?? []).reduce(
+          (available, blocked) =>
+            available.flatMap((window) => {
+              if (window.end <= blocked.start || window.start >= blocked.end)
+                return [window];
+              const remaining = [];
+              if (window.start < blocked.start)
+                remaining.push({ start: window.start, end: blocked.start });
+              if (blocked.end < window.end)
+                remaining.push({ start: blocked.end, end: window.end });
+              return remaining;
+            }),
+          [
+            ...upcomingWeeklyWindows(profile.weeklyAvailability, now),
+            ...windows
+              .filter((w) => w.userId === userId)
+              .map((w) => ({
+                start: w.start.toISOString(),
+                end: w.end.toISOString(),
+              })),
+          ],
+        ),
+        unresolvedConstraints: hard.some(
+          (m) => m.userId === userId && !parseMemoryConstraint(m.value),
+        ),
+        memoryConstraints: hard
+          .filter((m) => m.userId === userId)
+          .flatMap((m) => {
+            const c = parseMemoryConstraint(m.value);
+            return c ? [c] : [];
+          }),
+      };
+    });
   }
   async create(
     userId: string,
@@ -203,9 +232,18 @@ export class NegotiationService {
       input.constraints.maxGroup === undefined
         ? { ...input.constraints, ...requestedGroupSize(input.intent) }
         : input.constraints;
+    const names = readNamedHangout(input.intent)?.names;
+    const group = names
+      ? await resolveNamedGroup(this.db, userId, names, (ids) =>
+          this.participants(ids, {}),
+        )
+      : undefined;
+    if (group && "clarification" in group)
+      throw new DomainError("PRECONDITION_FAILED", group.clarification);
+    const requestedParticipants = group?.selected.map((person) => person.id);
     const [quest] = await this.db
       .insert(s.sidequests)
-      .values({ ownerId: userId, ...input, constraints })
+      .values({ ownerId: userId, ...input, constraints, requestedParticipants })
       .onConflictDoNothing()
       .returning();
     if (quest) return quest;
@@ -244,6 +282,7 @@ export class NegotiationService {
           and(eq(s.sidequests.id, questId), eq(s.sidequests.ownerId, userId)),
         );
       if (!quest) throw new DomainError("NOT_FOUND", "SideQuest not found");
+      const selected = quest.requestedParticipants ?? candidateIds;
       const [existing] = await tx
         .select()
         .from(s.agentConversations)
@@ -255,8 +294,8 @@ export class NegotiationService {
             .from(s.negotiations)
             .where(eq(s.negotiations.conversationId, existing.id))
         )[0]!;
-      let ids = candidateIds ? [userId, ...candidateIds] : [userId];
-      if (!candidateIds) {
+      let ids = selected ? [userId, ...selected] : [userId];
+      if (!selected) {
         const [own] = await tx
           .select()
           .from(s.profiles)
@@ -291,6 +330,7 @@ export class NegotiationService {
           ],
           {},
           tx,
+          null,
         );
         const owner = members.find((member) => member.userId === userId)!;
         const permitted = members.filter((candidate) => {
@@ -411,10 +451,20 @@ export class NegotiationService {
         await lock(tx, `profile:${memberId}`);
         await lock(tx, `memory:${memberId}`);
       }
-      checkContacts(
-        await this.participants(ids, {}, tx),
-        quest.constraints.excludedUsers,
-      );
+      const members = await this.participants(ids, {}, tx);
+      if (quest.requestedParticipants) {
+        const owner = members.find((member) => member.userId === userId)!;
+        if (
+          quest.requestedParticipants.some(
+            (id) => !owner.friendIds?.includes(id),
+          )
+        )
+          throw new DomainError(
+            "FORBIDDEN",
+            "Everyone you name in Scout chat must be on your friends list.",
+          );
+      }
+      checkContacts(members, quest.constraints.excludedUsers);
       const [conversation] = await tx
         .insert(s.agentConversations)
         .values({ sidequestId: questId, participants: ids })
@@ -426,7 +476,7 @@ export class NegotiationService {
       await tx.insert(s.negotiationEvents).values({
         negotiationId: n!.id,
         type: "STARTED",
-        detail: { participants: ids, flexibleGroup: !candidateIds, studyId },
+        detail: { participants: ids, flexibleGroup: !selected, studyId },
       });
       return n!;
     });
@@ -525,6 +575,8 @@ export class NegotiationService {
     const members = await this.participants(
       conversation.participants,
       n.constraints,
+      this.db,
+      conversation.id,
     );
     try {
       checkContacts(members, quest.constraints.excludedUsers);
@@ -675,6 +727,15 @@ export class NegotiationService {
           move && priorProposal
             ? await eventAgent.activityFor(conversation.id, priorProposal.plan)
             : undefined;
+        const query = revisionInstruction ?? quest.intent;
+        const topics =
+          quest.requestedParticipants &&
+          !needAvailability &&
+          !proposal &&
+          !revision &&
+          !catalogRequest
+            ? await eventAgent.groupTopics(members, query)
+            : [];
         const options =
           needAvailability || requestedStart || catalogRequest
             ? []
@@ -684,7 +745,7 @@ export class NegotiationService {
                 Boolean(proposal ?? move),
                 move ? priorProposal?.plan.activityId : undefined,
                 {
-                  query: revisionInstruction ?? quest.intent,
+                  query: [query, ...topics].join(" "),
                   acceptPlan: (plan) => {
                     if (proposedHashes.has(proposalHash(plan))) return false;
                     if (!move || !priorProposal) return true;
@@ -954,6 +1015,7 @@ export class NegotiationService {
         conversation.participants,
         n.constraints,
         tx,
+        conversation.id,
       );
       checkContacts(members, quest.constraints.excludedUsers);
       if (!conversation.participants.includes(actor))
@@ -1339,6 +1401,7 @@ export class NegotiationService {
         conversation.participants,
         n.constraints,
         tx,
+        conversation.id,
       );
       const activity = await new EventAgent(tx, this.model).activityFor(
         conversation.id,
@@ -1350,7 +1413,19 @@ export class NegotiationService {
         (await this.expireProposal(tx, n.id))
       )
         return null;
-      validatePlan(proposal.plan, activity, members, quest.constraints);
+      try {
+        validatePlan(proposal.plan, activity, members, quest.constraints);
+      } catch (error) {
+        if (
+          error instanceof DomainError &&
+          error.message === "Missing or incompatible availability"
+        )
+          throw new DomainError(
+            "CONFLICT",
+            "That time is no longer available for everyone. Ask Scout to suggest another time.",
+          );
+        throw error;
+      }
       const [prior] = await tx
         .select()
         .from(s.approvals)

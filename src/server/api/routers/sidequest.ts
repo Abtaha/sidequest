@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { and, eq, desc, or, sql, gt, inArray, gte, ne } from "drizzle-orm";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -24,6 +25,8 @@ import {
   friendActions,
   friendDirectory,
 } from "@/server/sidequest/friends";
+import { weeklyAvailabilitySchema } from "@/lib/weekly-availability";
+
 // Domain errors carry public-safe messages. Database/provider details never reach clients.
 const p = protectedProcedure.use(async ({ next }) => {
   const result = await next();
@@ -180,22 +183,28 @@ export const memoryRouter = createTRPCRouter({
 export const profileRouter = createTRPCRouter({
   onboard: p
     .input(
-      z.object({
-        requestId: z.string().uuid(),
-        interests: z.array(z.string().min(1).max(80)).min(2).max(12),
-        socialStyle: z.string().max(80),
-        budget: z.string().max(80),
-        optIn: z.boolean(),
-        openDiscovery: z.boolean().optional(),
-        windows: z
-          .array(
-            z
-              .object({ start: z.date(), end: z.date() })
-              .refine((w) => w.end > w.start, "Invalid availability"),
-          )
-          .min(1)
-          .max(30),
-      }),
+      z
+        .object({
+          requestId: z.string().uuid(),
+          interests: z.array(z.string().min(1).max(80)).min(2).max(12),
+          socialStyle: z.string().max(80),
+          budget: z.string().max(80),
+          optIn: z.boolean(),
+          openDiscovery: z.boolean().optional(),
+          weeklyAvailability: weeklyAvailabilitySchema.optional(),
+          windows: z
+            .array(
+              z
+                .object({ start: z.date(), end: z.date() })
+                .refine((w) => w.end > w.start, "Invalid availability"),
+            )
+            .max(30),
+        })
+        .refine(
+          (input) =>
+            Boolean(input.windows.length || input.weeklyAvailability?.length),
+          "Choose at least one availability window",
+        ),
     )
     .mutation(({ ctx, input }) =>
       ctx.db.transaction(async (tx) => {
@@ -220,6 +229,7 @@ export const profileRouter = createTRPCRouter({
             discoverable: input.optIn,
             sharing: input.optIn,
             openDiscovery: input.openDiscovery,
+            weeklyAvailability: input.weeklyAvailability,
           })
           .onConflictDoUpdate({
             target: s.profiles.userId,
@@ -227,6 +237,7 @@ export const profileRouter = createTRPCRouter({
               discoverable: input.optIn,
               sharing: input.optIn,
               openDiscovery: input.openDiscovery,
+              weeklyAvailability: input.weeklyAvailability,
               updatedAt: new Date(),
             },
           });
@@ -234,9 +245,10 @@ export const profileRouter = createTRPCRouter({
         await tx
           .delete(s.availability)
           .where(eq(s.availability.userId, userId));
-        await tx
-          .insert(s.availability)
-          .values(input.windows.map((w) => ({ userId, ...w })));
+        if (input.windows.length)
+          await tx
+            .insert(s.availability)
+            .values(input.windows.map((w) => ({ userId, ...w })));
         const [conversation] = await tx
           .insert(s.scoutConversations)
           .values({ userId })
@@ -370,27 +382,73 @@ export const profileRouter = createTRPCRouter({
   updateAvailability: p
     .input(
       z.object({
+        weeklyAvailability: weeklyAvailabilitySchema.optional(),
+        expectedWeeklyAvailability: weeklyAvailabilitySchema.optional(),
         windows: z
           .array(
             z
               .object({ start: z.date(), end: z.date() })
               .refine((w) => w.end > w.start, "End must follow start"),
           )
-          .max(30),
+          .max(30)
+          .optional(),
+        expectedWindows: z
+          .array(z.object({ start: z.date(), end: z.date() }))
+          .max(30)
+          .optional(),
       }),
     )
     .mutation(async ({ ctx, input }) =>
       ctx.db.transaction(async (tx) => {
-        await lock(tx, `profile:${ctx.session.user.id}`);
-        await tx
-          .delete(s.availability)
-          .where(eq(s.availability.userId, ctx.session.user.id));
-        if (input.windows.length)
+        const userId = ctx.session.user.id;
+        await lock(tx, `profile:${userId}`);
+        const conflict = () =>
+          new DomainError(
+            "CONFLICT",
+            "Your availability changed in another tab or in Scout chat. Reopen Settings to see the latest schedule.",
+          );
+        if (input.weeklyAvailability && input.expectedWeeklyAvailability) {
+          const [current] = await tx
+            .select({ weekly: s.profiles.weeklyAvailability })
+            .from(s.profiles)
+            .where(eq(s.profiles.userId, userId));
+          if (
+            !isDeepStrictEqual(
+              current?.weekly,
+              input.expectedWeeklyAvailability,
+            )
+          )
+            throw conflict();
+        }
+        if (input.windows && input.expectedWindows) {
+          const current = await tx
+            .select({ start: s.availability.start, end: s.availability.end })
+            .from(s.availability)
+            .where(eq(s.availability.userId, userId));
+          const sorted = (rows: typeof current) =>
+            rows.map(({ start, end }) => `${+start}:${+end}`).sort();
+          if (
+            !isDeepStrictEqual(sorted(current), sorted(input.expectedWindows))
+          )
+            throw conflict();
+        }
+        if (input.weeklyAvailability)
           await tx
-            .insert(s.availability)
-            .values(
-              input.windows.map((w) => ({ userId: ctx.session.user.id, ...w })),
-            );
+            .update(s.profiles)
+            .set({
+              weeklyAvailability: input.weeklyAvailability,
+              updatedAt: new Date(),
+            })
+            .where(eq(s.profiles.userId, userId));
+        if (input.windows) {
+          await tx
+            .delete(s.availability)
+            .where(eq(s.availability.userId, userId));
+          if (input.windows.length)
+            await tx
+              .insert(s.availability)
+              .values(input.windows.map((w) => ({ userId, ...w })));
+        }
         return { updated: true };
       }),
     ),

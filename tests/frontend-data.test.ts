@@ -1,22 +1,36 @@
 import { describe, it, expect } from "vitest";
+import { localDateValue, formText } from "../src/lib/sidequest-data";
 import {
-  datedAvailability,
-  localDateValue,
-  formText,
-} from "../src/lib/sidequest-data";
+  upcomingWeeklyWindows,
+  weeklyPresets,
+  weeklyChatChange,
+} from "../src/lib/weekly-availability";
 describe("form data boundaries", () => {
-  it("turns selected periods into future dated windows without mutating the reference date", () => {
-    const now = new Date(2026, 10, 17, 12),
-      before = +now;
-    const weekends = datedAvailability(["Weekends"], now);
-    expect(weekends).toHaveLength(4);
-    for (const window of weekends) {
-      expect([0, 6]).toContain(window.start.getDay());
-      expect(+window.start).toBeGreaterThan(+now);
-      expect(window.end.getHours()).toBe(22);
-    }
-    expect(+now).toBe(before);
-    expect(datedAvailability(["Weekday evenings"], now)).toHaveLength(10);
+  it("expands weekly presets in Korea time across successive weeks", () => {
+    const now = new Date("2026-11-17T03:00:00.000Z");
+    const schedule = weeklyPresets(["Weekday afternoons", "Weekday evenings"]);
+    const windows = upcomingWeeklyWindows(schedule, now);
+    expect(windows[0]).toEqual({
+      start: "2026-11-17T03:00:00.000Z",
+      end: "2026-11-17T13:00:00.000Z",
+    });
+    expect(windows.map(({ start }) => start)).toContain(
+      "2026-12-07T03:00:00.000Z",
+    );
+    expect(windows.map(({ start }) => start)).not.toContain(
+      "2026-11-21T03:00:00.000Z",
+    );
+    expect(schedule).toHaveLength(10);
+  });
+  it("keeps one-off times and questions out of the weekly schedule", () => {
+    expect(
+      weeklyChatChange("I'm free this Friday from 2 to 6 pm."),
+    ).toBeUndefined();
+    expect(weeklyChatChange("Am I free every Friday?")).toBeUndefined();
+    expect(weeklyChatChange("I'm busy every Friday.")).toEqual({
+      days: [5],
+      windows: [],
+    });
   });
   it("round-trips local datetime fields and rejects file form fields as text", () => {
     const date = new Date(2026, 10, 21, 18, 0);

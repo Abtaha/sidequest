@@ -62,7 +62,19 @@ test("real authentication, onboarding, saved memories, discovery and session rec
       exact: true,
     }),
   ).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "Message Scout" })
+    .fill("I'm free weekdays from 2 to 6 pm.");
+  await page.getByRole("button", { name: "Send message to Scout" }).click();
+  await expect(
+    page.getByText(
+      /Your weekly availability is now Monday, Tuesday, Wednesday, Thursday, Friday/,
+    ),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const weekly = page.getByRole("group", { name: /Weekly availability/ });
+  await expect(weekly.getByRole("combobox")).toHaveCount(7);
+  await expect(weekly.getByLabel("Start").nth(2)).toHaveValue("14:00");
   const openDiscovery = page.getByLabel(/Match with people across SideQuest/);
   await expect(openDiscovery).toBeChecked();
   await openDiscovery.uncheck();

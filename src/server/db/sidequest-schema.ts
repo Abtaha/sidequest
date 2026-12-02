@@ -14,6 +14,7 @@ import {
   pgEnum,
 } from "drizzle-orm/pg-core";
 import { user } from "./auth-schema";
+import type { WeeklyAvailability } from "@/lib/weekly-availability";
 import type { Constraints, Plan, AgentAction } from "../sidequest/types";
 const id = () => uuid("id").defaultRandom().primaryKey();
 const time = (name: string) =>
@@ -50,6 +51,10 @@ export const profiles = pgTable("sq_profiles", {
   userId: owner().primaryKey(),
   discoverable: boolean().default(false).notNull(),
   openDiscovery: boolean("open_discovery").default(true).notNull(),
+  weeklyAvailability: jsonb("weekly_availability")
+    .$type<WeeklyAvailability>()
+    .default([])
+    .notNull(),
   circle: text().default("campus").notNull(),
   blockedUsers: jsonb().$type<string[]>().default([]).notNull(),
   sharing: boolean().default(false).notNull(),
@@ -207,6 +212,7 @@ export const sidequests = pgTable(
       .references(() => user.id, { onDelete: "cascade" }),
     intent: text().notNull(),
     requestId: uuid().notNull(),
+    requestedParticipants: jsonb("requested_participants").$type<string[]>(),
     constraints: jsonb().$type<Constraints>().default({}).notNull(),
     createdAt: time("created_at"),
   },

@@ -17,6 +17,7 @@ import {
 } from "./friends-panel";
 type MemoryRecord = RouterOutputs["memory"]["list"][number];
 export function ScoutView({
+  initialConversationId,
   userId,
   userName,
   plans,
@@ -25,6 +26,7 @@ export function ScoutView({
   onRevision,
   onOpenPlan,
 }: {
+  initialConversationId?: string;
   userId: string;
   userName: string;
   plans: RouterOutputs["sidequest"]["list"];
@@ -35,7 +37,7 @@ export function ScoutView({
 }) {
   const utils = api.useUtils();
   const conversations = api.scout.listConversations.useQuery();
-  const [selection, setSelection] = React.useState<string>();
+  const [selection, setSelection] = React.useState(initialConversationId);
   const conversationId =
     selection === "new"
       ? undefined
@@ -129,7 +131,11 @@ export function ScoutView({
       setDraft("");
       setEditingPlan(undefined);
       retry.current = null;
-      void Promise.all([utils.scout.invalidate(), utils.memory.invalidate()]);
+      void Promise.all([
+        utils.scout.invalidate(),
+        utils.memory.invalidate(),
+        utils.profile.invalidate(),
+      ]);
       if (result.revisedNegotiationId) {
         const id = result.revisedNegotiationId;
         setFocusedPlans((previous) => ({

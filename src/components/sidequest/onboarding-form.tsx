@@ -4,7 +4,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { api } from "@/trpc/react";
-import { datedAvailability } from "@/lib/sidequest-data";
+import { weeklyPresets } from "@/lib/weekly-availability";
 import { Input } from "@/components/ui/input";
 const interests = [
     "Food & coffee",
@@ -118,10 +118,10 @@ export default function OnboardingForm({ name }: { name: string }) {
           setStep(2);
           return;
         }
-        const windows = datedAvailability(
+        const weeklyAvailability = weeklyPresets(
           data.getAll("availability").map(String),
-        ).slice(0, 30);
-        if (!windows.length) {
+        );
+        if (!weeklyAvailability.length) {
           setError("Choose at least one availability window.");
           return;
         }
@@ -131,7 +131,8 @@ export default function OnboardingForm({ name }: { name: string }) {
             interests: selected,
             socialStyle: formText(data, "socialStyle", "No preference"),
             budget: formText(data, "budget", "Flexible"),
-            windows,
+            windows: [],
+            weeklyAvailability,
             optIn: matchingEnabled,
             openDiscovery,
           });
@@ -221,8 +222,8 @@ export default function OnboardingForm({ name }: { name: string }) {
       {step === 2 && (
         <>
           <p className="mt-4 text-xs text-[#627067]">
-            These choices create dated availability for the next two weeks. You
-            can edit exact dates in Settings.
+            These times repeat every week in Korea time. Change them in Settings
+            or tell Scout when your weekly schedule changes.
           </p>
           <label className="mt-5 flex gap-3 text-sm">
             <input

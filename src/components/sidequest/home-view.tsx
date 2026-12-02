@@ -57,19 +57,21 @@ export function HomeView({
             </Button>
           </div>
           <div className="mt-4 flex flex-wrap gap-2">
-            {["Free this weekend", "Low-key tonight", "Try something new"].map(
-              (e) => (
-                <Button
-                  design
-                  key={e}
-                  onClick={() => setRequest(e)}
-                  className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-white/75 transition hover:bg-white/10 hover:text-white"
-                  type="button"
-                >
-                  {e}
-                </Button>
-              ),
-            )}
+            {[
+              "Find something this weekend",
+              "Find something low-key tonight",
+              "Help me try something new",
+            ].map((e) => (
+              <Button
+                design
+                key={e}
+                onClick={() => setRequest(e)}
+                className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-white/75 transition hover:bg-white/10 hover:text-white"
+                type="button"
+              >
+                {e}
+              </Button>
+            ))}
           </div>
         </div>
         <div className="rounded-[28px] border border-[#dfe2da] bg-[#fbfcf8] p-6">

@@ -70,6 +70,157 @@ it("requires a server session for every user-scoped router", async () => {
   ])
     await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 });
+it("uses recurring availability from Scout chat to discover a match next week", async () => {
+  const { user } = await import("../src/server/db/schema");
+  const ids = ["weekly-test-owner", "weekly-test-peer"];
+  await f.db.insert(user).values(
+    ids.map((id) => ({
+      id,
+      name: id,
+      email: `${id}@example.invalid`,
+    })),
+  );
+  const [owner, peer] = [caller(ids[0]), caller(ids[1])];
+  for (const api of [owner, peer]) {
+    await api.profile.update({
+      discoverable: true,
+      sharing: true,
+      openDiscovery: false,
+      circle: "weekly-test",
+      constraints: {},
+    });
+  }
+
+  const oldWindow = {
+    start: new Date("2020-01-01T00:00:00Z"),
+    end: new Date("2020-01-01T03:00:00Z"),
+  };
+  await owner.profile.updateAvailability({ windows: [oldWindow] });
+  await peer.profile.updateAvailability({
+    windows: [],
+    weeklyAvailability: [{ day: 1, start: 15 * 60, end: 17 * 60 }],
+  });
+  const request = {
+    requestId: randomUUID(),
+    content: "I’m free Monday to Friday from 2 to 6 pm.",
+  };
+  const saved = await owner.scout.sendMessage(request);
+  expect(saved.message.content).toContain("14:00–18:00 KST");
+  expect(saved.planningQuestId).toBeUndefined();
+  const ambiguous = await owner.scout.sendMessage({
+    requestId: randomUUID(),
+    content: "I'm free weekdays from 2 to 6.",
+  });
+  expect(ambiguous.message.content).toContain(
+    "What start and end times should I save?",
+  );
+  await owner.scout.sendMessage({
+    requestId: randomUUID(),
+    content: "I can't do Fridays anymore.",
+  });
+  await owner.scout.sendMessage(request);
+  const updated = await owner.profile.get();
+  await expect(
+    owner.profile.updateAvailability({
+      weeklyAvailability: [{ day: 1, start: 480, end: 600 }],
+      expectedWeeklyAvailability: [],
+      windows: [],
+    }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  expect((await owner.profile.get()).availability[0]).toMatchObject(oldWindow);
+  expect(updated.profile?.weeklyAvailability).toEqual(
+    [1, 2, 3, 4].map((day) => ({ day, start: 14 * 60, end: 18 * 60 })),
+  );
+  expect(updated.availability[0]).toMatchObject(oldWindow);
+  const nextMonday = new Date(
+    Math.floor((Date.now() + 9 * 3600000) / 86400000) * 86400000,
+  );
+  nextMonday.setUTCDate(
+    nextMonday.getUTCDate() + ((8 - nextMonday.getUTCDay()) % 7 || 7) + 7,
+  );
+  nextMonday.setUTCHours(6, 0, 0, 0);
+  const quest = await owner.sidequest.create({
+    requestId: randomUUID(),
+    intent: "Hang out",
+    constraints: {
+      windows: [
+        {
+          start: nextMonday.toISOString(),
+          end: new Date(+nextMonday + 3600000).toISOString(),
+        },
+      ],
+    },
+  });
+  const negotiation = await owner.sidequest.startNegotiation({
+    sidequestId: quest.id,
+  });
+  expect(
+    (await peer.sidequest.list()).map((row) => row.negotiation?.id),
+  ).toContain(negotiation.id);
+});
+it("only resolves accepted friends for named Scout requests and keeps that group fixed", async () => {
+  const { user } = await import("../src/server/db/schema");
+  const ids = ["named-owner", "named-emma", "named-nash", "named-stranger"];
+  await f.db.insert(user).values(
+    ids.map((id, index) => ({
+      id,
+      name: ["Owner", "Emma Kim", "Nash", "Emma"][index]!,
+      email: `${id}@example.invalid`,
+    })),
+  );
+  const owner = caller(ids[0]),
+    emma = caller(ids[1]),
+    nash = caller(ids[2]);
+  for (const id of ids) {
+    await caller(id).profile.update({
+      discoverable: true,
+      sharing: true,
+      openDiscovery: false,
+      circle: "named-friends",
+      constraints: {},
+    });
+  }
+  const invite = (personId: string) =>
+    owner.people.changeConnection({ personId, action: "request" });
+  const message = () =>
+    owner.scout.sendMessage({
+      requestId: randomUUID(),
+      content: "i wanna hang out with emma and nash",
+    });
+  await invite(ids[1]!);
+  const pending = await message();
+  expect(pending.message.content).toContain(
+    "couldn’t find emma in your friends list",
+  );
+  expect(pending.planningQuestId).toBeUndefined();
+  await emma.people.changeConnection({ personId: ids[0]!, action: "accept" });
+  await invite(ids[2]!);
+  await nash.people.changeConnection({ personId: ids[0]!, action: "accept" });
+  const request = (content: string) =>
+    owner.scout.sendMessage({ requestId: randomUUID(), content });
+  const unbound = await request(
+    "Could you find a board game Emma Kim and Public Stranger and I can play together?",
+  );
+  expect(unbound.planningQuestId).toBeUndefined();
+  expect(unbound.message.content).toContain(
+    "Public Stranger in your friends list",
+  );
+  const ready = await request(
+    "Could you find a board game Emma Kim, Nash, and I can play together?",
+  );
+  expect(ready.message.content).toContain("Emma Kim and Nash");
+  const negotiation = await owner.sidequest.startNegotiation({
+    sidequestId: ready.planningQuestId!,
+    candidateIds: [ids[3]!],
+  });
+  const detail = await owner.sidequest.getNegotiation({ id: negotiation.id });
+  expect(detail.participants).toEqual(ids.slice(0, 3));
+  const second = await message();
+  await owner.people.changeConnection({ personId: ids[2]!, action: "remove" });
+  await expect(
+    owner.sidequest.startNegotiation({ sidequestId: second.planningQuestId! }),
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+});
 it("keeps friendship mutual, hides private profiles and cuts off blocked Scout contact", async () => {
   const { user } = await import("../src/server/db/schema");
   const ids = ["friend-test-alex", "friend-test-bailey", "friend-test-casey"];
