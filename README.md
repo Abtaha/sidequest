@@ -50,6 +50,12 @@ Open the app after migrations, checkpoint setup and seeding. Sign up at `/login`
 
 Scout conversations and memories survive reloads and new logins. Memory edits save explicitly; deleting a memory can optionally erase its source conversation. The People screen lists only mutually permitted, opted-in people and their public names; it does not publish private memories or calendar details. For development, the eight clearly named synthetic users belong to `synthetic-campus`. A real account can select that circle in Settings to negotiate with the seeded demonstration Scouts.
 
+Type naturally in the Home request box or the Scout tab. Sending from Home
+opens the current Scout conversation immediately and shows your message while
+Scout works. Use **New** in Scout when you want a separate thread. Navigating
+to another tab preserves the open chat and any in-flight reply. A failed reply
+can be retried in chat without creating a second copy of the message.
+
 Use the Home request box, a catalog activity's "Ask Scout to coordinate" action, or a person's "Ask Scout" action to start a negotiation. Plans show live status, a real addressed transcript, proposal terms and each human's approval count. Every participant approves from their own authenticated account. A time-change form takes local dated times and converts them to UTC; the revised proposal loses prior approvals. Open panels and plan lists poll for approvals and changes from other users, including changes to previously confirmed plans. Model failures show a failed state and a revision/retry path rather than a fabricated agreement.
 
 ## Run the demonstration

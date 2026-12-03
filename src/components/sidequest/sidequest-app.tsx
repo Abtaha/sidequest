@@ -8,7 +8,7 @@ import { HomeView } from "./home-view";
 import { DiscoverView } from "./discover-view";
 import { PlansView } from "./plans-view";
 import { PeopleView } from "./people-view";
-import { ScoutView } from "./scout-view";
+import { ScoutView, type ScoutHandoff } from "./scout-view";
 import { ActivityDetails } from "./activity-details";
 import { SettingsDialog } from "./settings-dialog";
 import { NegotiationPanel } from "./negotiation-panel";
@@ -61,11 +61,9 @@ export default function SideQuestApp({
   const create = api.sidequest.create.useMutation(),
     start = api.sidequest.startNegotiation.useMutation();
   const [error, setError] = React.useState("");
-  const sendHomeMessage = api.scout.sendMessage.useMutation();
-  const [homeConversationId, setHomeConversationId] = React.useState<string>();
-  const homeRetry = React.useRef<{ content: string; requestId: string } | null>(
-    null,
-  );
+  const [scoutOpened, setScoutOpened] = React.useState(false);
+  const [scoutBusy, setScoutBusy] = React.useState(false);
+  const [scoutHandoff, setScoutHandoff] = React.useState<ScoutHandoff>();
   const resume = api.sidequest.resumeNegotiation.useMutation({
     onSuccess: () => {
       void utils.sidequest.invalidate();
@@ -207,6 +205,7 @@ export default function SideQuestApp({
     ];
   });
   function navigate(view: View) {
+    if (view === "Scout") setScoutOpened(true);
     setActiveView(view);
     setSelected(null);
     setShowNotifications(false);
@@ -255,33 +254,14 @@ export default function SideQuestApp({
       );
     }
   }
-  async function askScoutFromHome() {
+  function askScoutFromHome() {
     const content = request.trim();
-    if (!content || sendHomeMessage.isPending || pending) return;
+    if (!content || scoutBusy || pending) return;
     setError("");
-    if (homeRetry.current?.content !== content)
-      homeRetry.current = { content, requestId: crypto.randomUUID() };
-    try {
-      const result = await sendHomeMessage.mutateAsync(homeRetry.current);
-      setHomeConversationId(result.conversationId);
-      navigate("Scout");
-      void Promise.all([
-        utils.scout.invalidate(),
-        utils.memory.invalidate(),
-        utils.profile.invalidate(),
-      ]);
-      homeRetry.current = null;
-      setRequest("");
-      if (result.planningQuestId)
-        await startPlanning(result.planningQuestId, undefined, false);
-      if (result.revisedNegotiationId) run(result.revisedNegotiationId);
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Scout could not finish that request.",
-      );
-    }
+    setScoutHandoff({ content, requestId: crypto.randomUUID() });
+    setScoutBusy(true);
+    setRequest("");
+    navigate("Scout");
   }
   const queryError = catalog.error ?? peopleQuery.error ?? quests.error;
   return (
@@ -331,29 +311,33 @@ export default function SideQuestApp({
             userName={userName}
             request={request}
             setRequest={setRequest}
-            onSubmit={() => void askScoutFromHome()}
+            onSubmit={askScoutFromHome}
             onNavigate={navigate}
             onSelect={setSelected}
             plans={confirmed}
             activities={activities}
             people={people}
-            busy={pending || sendHomeMessage.isPending}
+            busy={pending || scoutBusy}
           />
         )}
-        {activeView === "Scout" && (
-          <ScoutView
-            initialConversationId={homeConversationId}
-            userId={userId}
-            userName={userName}
-            plans={quests.data ?? []}
-            onNavigate={navigate}
-            onStartPlanning={(id) => startPlanning(id, undefined, false)}
-            onOpenPlan={setSelectedNegotiation}
-            onRevision={(id) => {
-              void utils.sidequest.invalidate();
-              run(id);
-            }}
-          />
+        {scoutOpened && (
+          <div hidden={activeView !== "Scout"}>
+            <ScoutView
+              handoff={scoutHandoff}
+              clearHandoff={() => setScoutHandoff(undefined)}
+              onBusy={setScoutBusy}
+              userId={userId}
+              userName={userName}
+              plans={quests.data ?? []}
+              onNavigate={navigate}
+              onStartPlanning={(id) => startPlanning(id, undefined, false)}
+              onOpenPlan={setSelectedNegotiation}
+              onRevision={(id) => {
+                void utils.sidequest.invalidate();
+                run(id);
+              }}
+            />
+          </div>
         )}
         {activeView === "Discover" && (
           <DiscoverView

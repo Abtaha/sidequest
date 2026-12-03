@@ -16,8 +16,36 @@ import {
   type FriendCommand,
 } from "./friends-panel";
 type MemoryRecord = RouterOutputs["memory"]["list"][number];
+export type ScoutHandoff = { content: string; requestId: string };
+type ScoutSend = RouterInputs["scout"]["sendMessage"];
+type ScoutReply = RouterOutputs["scout"]["sendMessage"]["message"];
+
+function MessageBubble({
+  role,
+  content,
+  failed,
+}: {
+  role: "user" | "assistant";
+  content: string;
+  failed?: boolean;
+}) {
+  return (
+    <div
+      className={`flex ${role === "user" ? "justify-end" : "justify-start"}`}
+    >
+      <div
+        className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-6 break-words whitespace-pre-wrap ${role === "user" ? "bg-[#244a36] text-white" : "bg-[#eef2e8] text-[#3f4b43]"}`}
+      >
+        {content}
+        {failed && <p className="mt-2 text-xs">Scout couldn’t reply.</p>}
+      </div>
+    </div>
+  );
+}
 export function ScoutView({
-  initialConversationId,
+  handoff,
+  clearHandoff,
+  onBusy,
   userId,
   userName,
   plans,
@@ -26,7 +54,9 @@ export function ScoutView({
   onRevision,
   onOpenPlan,
 }: {
-  initialConversationId?: string;
+  handoff?: ScoutHandoff;
+  clearHandoff: () => void;
+  onBusy: (busy: boolean) => void;
   userId: string;
   userName: string;
   plans: RouterOutputs["sidequest"]["list"];
@@ -37,7 +67,7 @@ export function ScoutView({
 }) {
   const utils = api.useUtils();
   const conversations = api.scout.listConversations.useQuery();
-  const [selection, setSelection] = React.useState(initialConversationId);
+  const [selection, setSelection] = React.useState<string>();
   const conversationId =
     selection === "new"
       ? undefined
@@ -51,108 +81,213 @@ export function ScoutView({
   const [draft, setDraft] = React.useState(""),
     [editing, setEditing] = React.useState(false),
     [error, setError] = React.useState("");
-  const retry = React.useRef<{
-    content: string;
-    conversationId?: string;
-    revisionNegotiationId?: string;
-    requestId: string;
-  } | null>(null);
-  const send = api.scout.sendMessage.useMutation();
+  const retry = React.useRef<ScoutSend | null>(null);
+  const sending = React.useRef(false);
+  const acceptedHandoff = React.useRef<string>(undefined);
+  const [localTurn, setLocalTurn] = React.useState<{
+    input: ScoutSend;
+    reply?: ScoutReply;
+    failed?: boolean;
+  }>();
+  const { mutateAsync: sendToScout, isPending: sendingMessage } =
+    api.scout.sendMessage.useMutation();
+  const transcript = React.useRef<HTMLDivElement>(null);
+  const stickToBottom = React.useRef(true);
   const composer = React.useRef<HTMLTextAreaElement>(null);
   const [editingPlan, setEditingPlan] = React.useState<string>();
   const [focusedPlans, setFocusedPlans] = React.useState<
     Record<string, string>
   >({});
-  const planId = conversationId
-    ? (focusedPlans[conversationId] ??
-      plans.find(
+  const linkedPlan = conversationId
+    ? plans.find(
         (plan) =>
-          plan.negotiation &&
-          plan.negotiation.status !== "CANCELLED" &&
+          plan.negotiation?.status !== "CANCELLED" &&
           conversation.data?.messages.some(
             (message) => message.id === plan.sidequest.requestId,
           ),
-      )?.negotiation?.id)
+      )
     : undefined;
+  const planId = conversationId
+    ? (focusedPlans[conversationId] ?? linkedPlan?.negotiation?.id)
+    : undefined;
+  const unfinishedQuestId =
+    linkedPlan && !linkedPlan.negotiation ? linkedPlan.sidequest.id : undefined;
   const [planning, setPlanning] = React.useState(false);
   const revisionNegotiationId =
     editingPlan === planId ? editingPlan : undefined;
-  const [retryQuestId, setRetryQuestId] = React.useState<string>();
+  const [retryPlan, setRetryPlan] = React.useState<{
+    questId: string;
+    chatId?: string;
+  }>();
   const [friendsDialog, setFriendsDialog] = React.useState<{
     command?: FriendCommand;
   }>();
-  async function startPlan(questId: string, chatId = conversationId) {
-    setPlanning(true);
-    setError("");
-    try {
-      const id = await onStartPlanning(questId);
-      if (chatId)
-        setFocusedPlans((previous) => ({ ...previous, [chatId]: id }));
-      setRetryQuestId(undefined);
-    } catch (error) {
-      setRetryQuestId(questId);
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Scout could not start planning.",
-      );
-    } finally {
-      setPlanning(false);
-    }
-  }
+  const startPlan = React.useCallback(
+    async (questId: string, chatId: string | undefined) => {
+      setPlanning(true);
+      onBusy(true);
+      setError("");
+      try {
+        const id = await onStartPlanning(questId);
+        if (chatId)
+          setFocusedPlans((previous) => ({ ...previous, [chatId]: id }));
+        setRetryPlan(undefined);
+      } catch (error) {
+        setRetryPlan({ questId, chatId });
+        setError(
+          error instanceof Error
+            ? error.message
+            : "Scout could not start planning.",
+        );
+      } finally {
+        setPlanning(false);
+        onBusy(false);
+      }
+    },
+    [onBusy, onStartPlanning],
+  );
   const update = api.memory.update.useMutation(),
     remove = api.memory.delete.useMutation();
-  async function sendMessage(content = draft) {
-    if (!content.trim() || send.isPending || planning) return;
-    const command = !revisionNegotiationId
-      ? readFriendCommand(content)
-      : undefined;
-    if (command) {
-      setFriendsDialog({ command });
-      setDraft("");
-      setError("");
-      return;
-    }
-    if (
-      retry.current?.content !== content ||
-      retry.current.conversationId !== conversationId ||
-      retry.current.revisionNegotiationId !== revisionNegotiationId
-    )
-      retry.current = {
-        content,
-        conversationId,
-        revisionNegotiationId,
-        requestId: crypto.randomUUID(),
-      };
-    setError("");
-    try {
-      const result = await send.mutateAsync(retry.current);
-      setSelection(result.conversationId);
-      setDraft("");
-      setEditingPlan(undefined);
-      retry.current = null;
-      void Promise.all([
-        utils.scout.invalidate(),
-        utils.memory.invalidate(),
-        utils.profile.invalidate(),
-      ]);
-      if (result.revisedNegotiationId) {
-        const id = result.revisedNegotiationId;
-        setFocusedPlans((previous) => ({
-          ...previous,
-          [result.conversationId]: id,
-        }));
-        onRevision(id);
-      } else if (result.planningQuestId) {
-        await startPlan(result.planningQuestId, result.conversationId);
+
+  const sendMessage = React.useCallback(
+    async (content: string, requestId?: string, retryInput?: ScoutSend) => {
+      if (!content.trim() || sending.current || planning) return;
+      const command =
+        !revisionNegotiationId && !retryInput
+          ? readFriendCommand(content)
+          : undefined;
+      if (command) {
+        setFriendsDialog({ command });
+        if (!requestId) setDraft("");
+        setError("");
+        onBusy(false);
+        return;
       }
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Scout could not reply. Retry your message.",
-      );
-    }
+      const previous = retry.current;
+      const input =
+        retryInput ??
+        (!requestId &&
+        previous?.content === content &&
+        previous.conversationId === conversationId &&
+        previous.revisionNegotiationId === revisionNegotiationId
+          ? previous
+          : {
+              content,
+              conversationId,
+              revisionNegotiationId,
+              requestId: requestId ?? crypto.randomUUID(),
+            });
+      retry.current = input;
+      if (!input.conversationId) setSelection("new");
+      sending.current = true;
+      onBusy(true);
+      stickToBottom.current = true;
+      setError("");
+      if (!requestId) setDraft("");
+      setLocalTurn({ input });
+      try {
+        const result = await sendToScout(input);
+        setSelection(result.conversationId);
+        setLocalTurn({
+          input: { ...input, conversationId: result.conversationId },
+          reply: result.message,
+        });
+        setEditingPlan(undefined);
+        retry.current = null;
+        void Promise.all([
+          utils.scout.invalidate(),
+          utils.memory.invalidate(),
+          utils.profile.invalidate(),
+        ]);
+        if (result.revisedNegotiationId) {
+          const id = result.revisedNegotiationId;
+          setFocusedPlans((previous) => ({
+            ...previous,
+            [result.conversationId]: id,
+          }));
+          onRevision(id);
+        } else if (result.planningQuestId) {
+          setFocusedPlans((previous) => {
+            const next = { ...previous };
+            delete next[result.conversationId];
+            return next;
+          });
+          await startPlan(result.planningQuestId, result.conversationId);
+        }
+      } catch (error) {
+        setLocalTurn({ input, failed: true });
+        setError(
+          error instanceof Error
+            ? error.message
+            : "Scout could not reply. Retry your message.",
+        );
+      } finally {
+        sending.current = false;
+        onBusy(false);
+      }
+    },
+    [
+      conversationId,
+      onBusy,
+      onRevision,
+      planning,
+      revisionNegotiationId,
+      sendToScout,
+      startPlan,
+      utils,
+    ],
+  );
+
+  React.useEffect(() => {
+    if (
+      !handoff ||
+      conversations.isPending ||
+      sending.current ||
+      planning ||
+      acceptedHandoff.current === handoff.requestId
+    )
+      return;
+    acceptedHandoff.current = handoff.requestId;
+    clearHandoff();
+    void sendMessage(handoff.content, handoff.requestId);
+  }, [clearHandoff, conversations.isPending, handoff, planning, sendMessage]);
+
+  const messages = conversation.data?.messages;
+  const turn =
+    localTurn?.input.conversationId === conversationId ? localTurn : undefined;
+  const userEcho =
+    turn &&
+    !messages?.some(
+      (message) =>
+        message.requestId === turn.input.requestId && message.role === "user",
+    )
+      ? turn.input.content
+      : handoff?.content;
+  const replyEcho =
+    turn?.reply && !messages?.some((message) => message.id === turn.reply?.id)
+      ? turn.reply.content
+      : undefined;
+
+  React.useEffect(() => {
+    if (stickToBottom.current && transcript.current)
+      transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [
+    conversationId,
+    messages,
+    userEcho,
+    replyEcho,
+    planId,
+    sendingMessage,
+    planning,
+  ]);
+
+  function openConversation(id: string) {
+    stickToBottom.current = true;
+    setSelection(id);
+    setEditingPlan(undefined);
+    setDraft("");
+    setError("");
+    retry.current = null;
   }
   async function changeMemory(
     memory: MemoryRecord,
@@ -221,17 +356,6 @@ export function ScoutView({
           Scout is finding people to plan with…
         </p>
       )}
-      {retryQuestId && (
-        <Button
-          design
-          type="button"
-          disabled={planning}
-          onClick={() => void startPlan(retryQuestId)}
-          className="mt-3 rounded-lg border px-3 py-2 text-sm"
-        >
-          Retry planning
-        </Button>
-      )}
       <div className="mt-8 grid gap-6 lg:grid-cols-[1fr_300px]">
         <section className="flex min-h-[580px] flex-col overflow-hidden rounded-[26px] border border-[#dfe2da] bg-white">
           <div className="flex flex-wrap items-center gap-3 border-b border-[#e3e6df] px-5 py-4">
@@ -244,14 +368,17 @@ export function ScoutView({
               <select
                 aria-label="Scout conversation"
                 value={conversationId ?? "new"}
-                disabled={send.isPending}
-                onChange={(event) => {
-                  setSelection(event.target.value);
-                  setError("");
-                }}
+                disabled={sendingMessage || planning || !!handoff}
+                onChange={(event) => openConversation(event.target.value)}
                 className="ml-2 max-w-44 rounded-lg border p-2"
               >
                 <option value="new">New conversation</option>
+                {conversationId &&
+                  !conversations.data?.some(
+                    (item) => item.id === conversationId,
+                  ) && (
+                    <option value={conversationId}>Current conversation</option>
+                  )}
                 {conversations.data?.map((item, index) => (
                   <option key={item.id} value={item.id}>
                     {item.createdAt.toLocaleDateString()} · {index + 1}
@@ -261,8 +388,8 @@ export function ScoutView({
             </label>
             <Button
               design
-              disabled={send.isPending}
-              onClick={() => setSelection("new")}
+              disabled={sendingMessage || planning || !!handoff}
+              onClick={() => openConversation("new")}
               className="rounded-lg bg-[#eef2e8] px-3 py-2 text-xs"
             >
               New
@@ -270,6 +397,12 @@ export function ScoutView({
           </div>
           <div
             className="max-h-[60vh] flex-1 space-y-4 overflow-y-auto p-5 md:p-6"
+            ref={transcript}
+            onScroll={(event) => {
+              const el = event.currentTarget;
+              stickToBottom.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+            }}
             role="log"
             aria-label="Scout conversation messages"
             aria-live="polite"
@@ -277,37 +410,77 @@ export function ScoutView({
             {conversation.isLoading && (
               <p className="text-sm text-[#627067]">Loading conversation…</p>
             )}
-            {!conversationId && (
+            {!conversationId && !userEcho && !replyEcho && (
               <p className="rounded-2xl bg-[#eef2e8] p-4 text-sm">
                 Hey {userName.split(" ")[0]}. Tell me what makes a plan feel
                 right for you.
               </p>
             )}
-            {conversation.data?.messages.map((message) => (
-              <div
+            {messages?.map((message) => (
+              <MessageBubble
                 key={message.id}
-                className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
-              >
-                <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-6 whitespace-pre-wrap ${message.role === "user" ? "bg-[#244a36] text-white" : "bg-[#eef2e8] text-[#3f4b43]"}`}
-                >
-                  {message.content}
-                  {message.status === "FAILED" && (
-                    <p className="mt-2 text-xs">
-                      Reply failed. Retry with the same message.
-                    </p>
-                  )}
-                </div>
-              </div>
+                role={message.role}
+                content={message.content}
+                failed={message.status === "FAILED"}
+              />
             ))}
-            {send.isPending && (
+            {userEcho && (
+              <MessageBubble
+                role="user"
+                content={userEcho}
+                failed={turn?.failed}
+              />
+            )}
+            {replyEcho && (
+              <MessageBubble role="assistant" content={replyEcho} />
+            )}
+            {(sendingMessage || handoff) && (
               <p role="status" className="text-sm text-[#627067]">
-                Scout is thinking and updating your memory…
+                Scout is on it…
               </p>
             )}
-          </div>
-          {planId && (
-            <div className="px-4 pb-3 sm:px-5">
+            {turn?.failed && retry.current && (
+              <Button
+                design
+                type="button"
+                onClick={() => {
+                  const input = retry.current;
+                  if (input) void sendMessage(input.content, undefined, input);
+                }}
+                className="rounded-lg border px-3 py-2 text-xs"
+              >
+                Retry last message
+              </Button>
+            )}
+            {retryPlan && retryPlan.chatId === conversationId && (
+              <Button
+                design
+                type="button"
+                disabled={planning}
+                onClick={() =>
+                  void startPlan(retryPlan.questId, retryPlan.chatId)
+                }
+                className="mt-3 rounded-lg border px-3 py-2 text-sm"
+              >
+                Retry planning
+              </Button>
+            )}
+            {!planId &&
+              unfinishedQuestId &&
+              !planning &&
+              retryPlan?.questId !== unfinishedQuestId && (
+                <Button
+                  design
+                  type="button"
+                  onClick={() =>
+                    void startPlan(unfinishedQuestId, conversationId)
+                  }
+                  className="rounded-lg border px-3 py-2 text-sm"
+                >
+                  Continue planning
+                </Button>
+              )}
+            {planId && (
               <ScoutPlanCard
                 key={planId}
                 id={planId}
@@ -318,12 +491,12 @@ export function ScoutView({
                   composer.current?.focus();
                 }}
               />
-            </div>
-          )}
+            )}
+          </div>
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              void sendMessage();
+              void sendMessage(draft.trim());
             }}
             className="border-t border-[#e3e6df] p-4"
           >
@@ -343,15 +516,18 @@ export function ScoutView({
             {!planId && (
               <div className="mb-3 flex flex-wrap gap-2">
                 {[
-                  "I want to add more context",
-                  "My availability changed",
-                  "Help me change a plan",
+                  "Find something low-key this weekend",
+                  "I’m free Fridays after 6 pm",
+                  "What plans do I have?",
                 ].map((text) => (
                   <Button
                     key={text}
                     design
                     type="button"
-                    onClick={() => setDraft(text)}
+                    onClick={() => {
+                      setDraft(text);
+                      composer.current?.focus();
+                    }}
                     className="rounded-full bg-[#f0f2ec] px-3 py-2 text-xs"
                   >
                     {text}
@@ -365,7 +541,7 @@ export function ScoutView({
                 design
                 aria-label="Message Scout"
                 value={draft}
-                disabled={send.isPending}
+                disabled={sendingMessage || planning || !!handoff}
                 maxLength={revisionNegotiationId ? 1000 : 6000}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
@@ -375,7 +551,7 @@ export function ScoutView({
                     !event.nativeEvent.isComposing
                   ) {
                     event.preventDefault();
-                    void sendMessage();
+                    void sendMessage(draft.trim());
                   }
                 }}
                 rows={2}
@@ -389,7 +565,9 @@ export function ScoutView({
               <Button
                 design
                 type="submit"
-                disabled={send.isPending || planning || !draft.trim()}
+                disabled={
+                  sendingMessage || planning || !!handoff || !draft.trim()
+                }
                 aria-label="Send message to Scout"
                 className="grid h-11 w-11 place-items-center rounded-xl bg-[#244a36] text-white disabled:opacity-35"
               >

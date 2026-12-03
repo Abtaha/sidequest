@@ -26,10 +26,61 @@ test("real authentication, onboarding, saved memories, discovery and session rec
   await expect(page).toHaveURL(/\/onboarding\/personalize$/);
   await page.getByRole("button", { name: "Meet my Scout" }).click();
   await expect(page).toHaveURL(/\/app$/);
+  const firstMessage = "I'm free Saturdays from 2 to 6 pm.";
+  let releaseReply!: () => void;
+  const heldReply = new Promise<void>((resolve) => {
+    releaseReply = resolve;
+  });
+  await page.route(
+    (url) => url.pathname.endsWith("/scout.sendMessage"),
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await heldReply;
+      // The server saved the first reply, but the connection drops before the browser sees it.
+      await route.abort("connectionfailed");
+    },
+    { times: 1 },
+  );
+  const homeInput = page.getByRole("textbox", { name: "Ask Scout from Home" });
+  await homeInput.fill(firstMessage);
+  await homeInput.press("Enter");
+  const chat = page.getByRole("log", { name: "Scout conversation messages" });
+  try {
+    await expect(chat.getByText(firstMessage, { exact: true })).toBeVisible();
+    await expect(chat.getByRole("status")).toHaveText("Scout is on it…");
+    await page
+      .getByRole("button", { name: "Home", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("button", { name: "Scout", exact: true })
+      .first()
+      .click();
+    await expect(chat.getByText(firstMessage, { exact: true })).toBeVisible();
+  } finally {
+    releaseReply();
+  }
+  await page.getByRole("button", { name: "Retry last message" }).click();
+  await expect(
+    chat.getByText(/Your weekly availability is now Saturday,/),
+  ).toBeVisible();
+  await expect(chat.getByText(firstMessage, { exact: true })).toHaveCount(1);
+  const savedConversation = await page
+    .getByRole("combobox", { name: "Scout conversation", exact: true })
+    .inputValue();
+  await page.getByRole("button", { name: "Home", exact: true }).first().click();
+  await homeInput.fill("I'm free Sundays from 3 to 6 pm.");
   await page
-    .getByRole("button", { name: "Scout", exact: true })
-    .first()
+    .getByRole("button", { name: "Send to Scout", exact: true })
     .click();
+  await expect(
+    chat.getByText(/Your weekly availability is now Sunday,/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("combobox", { name: "Scout conversation", exact: true }),
+  ).toHaveValue(savedConversation);
+  await expect(chat.getByText(firstMessage, { exact: true })).toHaveCount(1);
   await expect(
     page.getByText("Preferred group size: Small groups", { exact: true }),
   ).toBeVisible();

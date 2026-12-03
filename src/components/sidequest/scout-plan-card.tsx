@@ -42,6 +42,7 @@ export function ScoutPlanCard({
   const approved = plan.approvals.some(
     (vote) => vote.approved && vote.userId === userId,
   );
+  const approvalCount = plan.approvals.filter((vote) => vote.approved).length;
   const question = plan.events.find(
     (event) => event.type === "HUMAN_INPUT_REQUESTED",
   )?.detail.question;
@@ -110,6 +111,12 @@ export function ScoutPlanCard({
           .map((person) => (person.id === userId ? "You" : person.name))
           .join(", ")}
       </p>
+      {plan.status === "AWAITING_APPROVAL" && (
+        <p className="mt-2 text-xs text-[#465d4b]">
+          {approvalCount} of {plan.participantNames.length} people approved.
+          It’s confirmed only when everyone approves this version.
+        </p>
+      )}
       {plan.status === "AWAITING_USER_INPUT" &&
         typeof question === "string" && (
           <p className="mt-2 text-sm">{question}</p>

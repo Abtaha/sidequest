@@ -36,26 +36,32 @@ export function HomeView({
               "Give Scout a vibe, a budget, or a time. You’ll get concrete ideas with compatible people—not an endless search page."
             }
           </p>
-          <div className="mt-8 flex items-center rounded-2xl bg-white p-2 pl-4 text-[#17211b] shadow-xl shadow-black/10">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!busy && request.trim()) onSubmit();
+            }}
+            className="mt-8 flex items-center rounded-2xl bg-white p-2 pl-4 text-[#17211b] shadow-xl shadow-black/10"
+          >
             <Input
               design
               value={request}
               onChange={(e) => setRequest(e.target.value)}
-              onKeyDown={(e) => "Enter" === e.key && onSubmit()}
+              aria-label="Ask Scout from Home"
+              maxLength={6000}
               className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[#8d948f]"
               placeholder="Try “something outdoors this weekend under ₩20,000”"
             />
             <Button
               design
-              onClick={onSubmit}
               disabled={busy || !request.trim()}
               className="grid h-11 w-11 place-items-center rounded-xl bg-[#c9ed93] text-[#244a36] transition hover:bg-[#b9df80]"
-              aria-label="Find plans"
-              type="button"
+              aria-label="Send to Scout"
+              type="submit"
             >
               <Icon name="send" className="h-[18px] w-[18px]" />
             </Button>
-          </div>
+          </form>
           <div className="mt-4 flex flex-wrap gap-2">
             {[
               "Find something this weekend",

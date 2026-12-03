@@ -104,9 +104,26 @@ test("participants approve independently, revise and decline while another accou
       action("ACCEPT", b, "Accepted by Scout A", { proposalHash: firstHash }),
       action("ACCEPT", c, "Accepted by Scout B", { proposalHash: firstHash }),
     );
+    // Link the proposal to the owner's real Scout chat, as the send router does.
+    const [chat] = await db
+      .insert(schema.scoutConversations)
+      .values({ userId: a })
+      .returning();
+    const content = "Find something to do with my group";
+    const [source] = await db
+      .insert(schema.scoutMessages)
+      .values({
+        userId: a,
+        conversationId: chat!.id,
+        role: "user",
+        content,
+        requestId: randomUUID(),
+        status: "COMPLETE",
+      })
+      .returning();
     const quest = await service.create(a, {
-      intent: "Synthetic browser approval scenario",
-      requestId: randomUUID(),
+      intent: content,
+      requestId: source!.id,
       constraints: {},
     });
     const n = await service.start(a, quest.id, [b, c]);
@@ -176,9 +193,19 @@ test("participants approve independently, revise and decline while another accou
     await expect(
       acceptance.getByText("Your user can make it at 00:00 UTC."),
     ).toBeVisible();
+    await pageA.keyboard.press("Escape");
     await pageA
-      .getByRole("button", { name: "Approve proposal v1", exact: true })
+      .getByRole("button", { name: "Scout", exact: true })
+      .first()
       .click();
+    const card = pageA.getByRole("region", { name: "Plan in Scout chat" });
+    await expect(card.getByText(activityTitle, { exact: true })).toBeVisible();
+    await card.getByRole("button", { name: "I’m in", exact: true }).click();
+    await expect(
+      card.getByText("You’re in. Waiting for the others."),
+    ).toBeVisible();
+    await expect(card.getByText(/1 of 3 people approved/)).toBeVisible();
+    await card.getByRole("button", { name: "Plan details" }).click();
     await expect(
       pageA.getByText("1 of 3 humans have approved this version.", {
         exact: false,
@@ -201,6 +228,10 @@ test("participants approve independently, revise and decline while another accou
         page.getByText("Confirmed by every participant.", { exact: true }),
       ).toBeVisible();
     await pageA.keyboard.press("Escape");
+    await pageA
+      .getByRole("button", { name: "Plans", exact: true })
+      .first()
+      .click();
     const confirmed = pageA
       .getByRole("region", { name: "Upcoming Plans" })
       .getByRole("button")
