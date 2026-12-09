@@ -513,3 +513,88 @@ it("matches strangers across circles only when both opt in", async () => {
   });
   expect(await host.people.list()).toEqual([]);
 });
+
+it("enforces supported group size and revision limits through the tRPC router", async () => {
+  const { user } = await import("../src/server/db/schema");
+  const members = Array.from(
+    { length: 6 },
+    () => "group-boundary-" + randomUUID(),
+  );
+  await f.db
+    .insert(user)
+    .values(
+      members.map((id) => ({ id, name: id, email: id + "@example.invalid" })),
+    );
+  for (const id of members)
+    await caller(id).profile.update({
+      discoverable: true,
+      sharing: true,
+      openDiscovery: false,
+      circle: "group-boundary-test",
+      constraints: {},
+    });
+  const [ownerId, ...peers] = members;
+  const api = caller(ownerId);
+  const start = async (candidateIds: string[]) => {
+    const quest = await api.sidequest.create({
+      intent: "Board games with our group",
+      requestId: randomUUID(),
+      constraints: {},
+    });
+    return api.sidequest.startNegotiation({
+      sidequestId: quest.id,
+      candidateIds,
+    });
+  };
+  await expect(start([])).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  await expect(start([ownerId!])).rejects.toMatchObject({
+    code: "BAD_REQUEST",
+  });
+  await expect(start(peers.slice(0, 5))).rejects.toMatchObject({
+    code: "BAD_REQUEST",
+  });
+  for (const count of [2, 3, 4, 5]) {
+    const negotiation = await start(peers.slice(0, count - 1));
+    const details = await api.sidequest.getNegotiation({ id: negotiation.id });
+    expect(details.status).toBe("DISCOVERING");
+    expect(details.participants).toHaveLength(count);
+    if (count < 5) continue;
+    const revise = (instruction: string, constraints: object = {}) =>
+      api.sidequest.requestRevision({
+        negotiationId: negotiation.id,
+        requestId: randomUUID(),
+        instruction,
+        constraints,
+      });
+    for (const instruction of ["", " \t\n　", "a".repeat(1001)])
+      await expect(revise(instruction)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+    for (const constraints of [
+      { maxCost: -1 },
+      { maxGroup: 6 },
+      {
+        windows: [
+          { start: "2099-01-01T04:00:00Z", end: "2099-01-01T03:00:00Z" },
+        ],
+      },
+    ])
+      await expect(revise("Try 3 pm", constraints)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+    expect(
+      (await api.sidequest.getNegotiation({ id: negotiation.id })).status,
+    ).toBe("DISCOVERING");
+    await expect(revise("a".repeat(1000))).resolves.toMatchObject({
+      status: "NEGOTIATING",
+    });
+    const multiline =
+      "금요일 대신 토요일 🎲\nPlease keep it under ₩10,000 and indoors.";
+    await revise(`  ${multiline}　`, { maxCost: 10000 });
+    const updated = await api.sidequest.getNegotiation({ id: negotiation.id });
+    expect(
+      updated.events.find((event) => event.detail.instruction === multiline)
+        ?.detail.constraints,
+    ).toEqual({ maxCost: 10000 });
+  }
+});

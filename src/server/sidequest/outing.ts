@@ -144,6 +144,8 @@ export function specificTimeChange(
     !/^\s*(?:(?:(?:can|could|should) we|let['’]s|please)\s+)?(?:move\b|reschedule\b|(?:do|meet|make it)\s+(?:at|to)\b|(?:at\s+)?\d)/iu.test(
       instruction,
     ) ||
+    // Multiple choices or conditions need the full instruction reviewed.
+    /[,;]|\b(?:and|or|either|if|unless|maybe|perhaps)\b/iu.test(instruction) ||
     /\b(?:tomorrow|next|today|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b|\d{4}-\d{2}-\d{2}/iu.test(
       instruction,
     )

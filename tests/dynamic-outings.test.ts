@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import * as s from "../src/server/db/schema";
 import { EventAgent } from "../src/server/sidequest/events";
 import { MemoryService } from "../src/server/sidequest/memory";
+import { specificTimeChange } from "../src/server/sidequest/outing";
 import { NegotiationService } from "../src/server/sidequest/negotiation";
 import { type NearbyLookup } from "../src/server/sidequest/nearby-events";
 import { database } from "./database";
@@ -410,4 +411,24 @@ it("asks the human when a second lookup cannot advance a fixed event request", a
   } finally {
     await close();
   }
+});
+
+it.each([
+  ["Please move it to 17:00 KST.", at(8)],
+  ["Move the walk to 5 pm.", at(8)],
+  ["Let’s meet at 5 p.m.", at(8)],
+  ["Reschedule it to 12 am.", "2099-01-02T15:00:00.000Z"],
+  ["", undefined],
+  ["　 っ🌱", undefined],
+  ["Move it to 5", undefined],
+  ["Move it to 25:00.", undefined],
+  ["Meet at 5 pm tomorrow.", undefined],
+  ["Move it to 5 pm or to 6 pm.", undefined],
+  ["Move it indoors and meet at 6 pm.", undefined],
+  ["Move it indoors, at 6 pm.", undefined],
+  ["Move it later if it’s free at 6 pm.", undefined],
+  ["Maybe meet at 6 pm?", undefined],
+  ["Move it now.", undefined],
+])("handles exact or ambiguous revision time %s", (input, expected) => {
+  expect(specificTimeChange(input, at(6))).toBe(expected);
 });

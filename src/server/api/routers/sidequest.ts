@@ -743,9 +743,10 @@ export const sidequestRouter = createTRPCRouter({
     .input(
       z.object({
         negotiationId: z.string().uuid(),
-        instruction: z.string().min(1).max(1000),
+        instruction: z.string().max(1000).trim().min(1),
         constraints: constraintsSchema,
         requestId: z.string().uuid(),
+        expectedTurn: z.number().int().nonnegative().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {

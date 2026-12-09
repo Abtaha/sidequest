@@ -1,5 +1,7 @@
 "use client";
 import * as React from "react";
+import { isTRPCClientError } from "@trpc/client";
+import type { AppRouter } from "@/server/api/root";
 import { api } from "@/trpc/react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -67,7 +69,9 @@ export function NegotiationPanel({
   const revisionRequest = React.useRef<{
     signature: string;
     requestId: string;
+    expectedTurn: number;
   } | null>(null);
+  const draftTurn = React.useRef<number | undefined>(undefined);
   const n = detail.data;
   const activeProposal = n?.proposals.find((p) => p.id === n.activeProposalId);
   const proposal = activeProposal ?? n?.proposals[0];
@@ -100,7 +104,13 @@ export function NegotiationPanel({
   }
   async function requestRevision(event: React.FormEvent) {
     event.preventDefault();
+    if (!n) return;
     setError("");
+    const text = instruction.trim();
+    if (!text) {
+      setError("Enter an instruction for Scout.");
+      return;
+    }
     if (
       (start && !end) ||
       (!start && end) ||
@@ -120,23 +130,37 @@ export function NegotiationPanel({
             ],
           }
         : {};
-    const signature = JSON.stringify({ instruction, constraints });
+    const signature = JSON.stringify({ instruction: text, constraints });
     if (revisionRequest.current?.signature !== signature)
-      revisionRequest.current = { signature, requestId: crypto.randomUUID() };
+      revisionRequest.current = {
+        signature,
+        requestId: crypto.randomUUID(),
+        expectedTurn: draftTurn.current ?? n.turn,
+      };
     try {
       const result = await revise.mutateAsync({
         negotiationId: id,
-        instruction,
+        instruction: text,
         constraints,
         requestId: revisionRequest.current.requestId,
+        expectedTurn: revisionRequest.current.expectedTurn,
       });
       revisionRequest.current = null;
+      draftTurn.current = undefined;
       setInstruction("");
       setStart("");
       setEnd("");
       void utils.sidequest.invalidate();
       if (["DISCOVERING", "NEGOTIATING"].includes(result.status)) onRun(id);
     } catch (error) {
+      if (
+        isTRPCClientError<AppRouter>(error) &&
+        error.data?.code === "CONFLICT"
+      ) {
+        revisionRequest.current = null;
+        draftTurn.current = undefined;
+        void detail.refetch();
+      }
       setError(
         error instanceof Error
           ? error.message
@@ -320,7 +344,10 @@ export function NegotiationPanel({
                     required
                     maxLength={1000}
                     value={instruction}
-                    onChange={(event) => setInstruction(event.target.value)}
+                    onChange={(event) => {
+                      draftTurn.current ??= n.turn;
+                      setInstruction(event.target.value);
+                    }}
                     placeholder="Let’s go to a movie instead."
                     className="mt-2 w-full rounded-xl border p-3"
                   />
@@ -337,7 +364,10 @@ export function NegotiationPanel({
                       type="datetime-local"
                       value={start}
                       min={localDateValue(new Date())}
-                      onChange={(event) => setStart(event.target.value)}
+                      onChange={(event) => {
+                        draftTurn.current ??= n.turn;
+                        setStart(event.target.value);
+                      }}
                       className="mt-2 w-full rounded-lg border p-2"
                     />
                   </label>
@@ -346,7 +376,10 @@ export function NegotiationPanel({
                     <input
                       type="datetime-local"
                       value={end}
-                      onChange={(event) => setEnd(event.target.value)}
+                      onChange={(event) => {
+                        draftTurn.current ??= n.turn;
+                        setEnd(event.target.value);
+                      }}
                       className="mt-2 w-full rounded-lg border p-2"
                     />
                   </label>

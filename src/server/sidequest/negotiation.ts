@@ -1580,9 +1580,16 @@ export class NegotiationService {
       constraints: Constraints;
       instruction: string;
       requestId: string;
+      expectedTurn?: number;
     },
     store: Store = this.db,
   ) {
+    const instruction = input.instruction.trim();
+    if (!instruction || input.instruction.length > 1_000)
+      throw new DomainError(
+        "BAD_REQUEST",
+        "Enter a revision of up to 1,000 characters",
+      );
     return store.transaction(async (tx) => {
       await lock(tx, `negotiation:${input.negotiationId}`);
       const { n, conversation } = await this.authorized(
@@ -1599,8 +1606,28 @@ export class NegotiationService {
             eq(s.negotiationEvents.type, "REVISION_REQUESTED"),
           ),
         );
-      if (events.some((e) => e.detail.requestId === input.requestId)) return n;
-      if (["CANCELLED"].includes(n.status))
+      const retry = events.find(
+        (event) => event.detail.requestId === input.requestId,
+      );
+      if (retry) {
+        if (
+          retry.detail.userId !== userId ||
+          typeof retry.detail.instruction !== "string" ||
+          retry.detail.instruction.trim() !== instruction ||
+          !isDeepStrictEqual(retry.detail.constraints, input.constraints)
+        )
+          throw new DomainError(
+            "CONFLICT",
+            "Request ID reused with different revision input",
+          );
+        return n;
+      }
+      if (input.expectedTurn !== undefined && input.expectedTurn !== n.turn)
+        throw new DomainError(
+          "CONFLICT",
+          "The plan changed while you were editing. Review it and try again.",
+        );
+      if (n.status === "CANCELLED")
         throw new DomainError("CONFLICT", "Cancelled negotiation");
       if (n.round >= this.limits.rounds)
         throw new DomainError(
@@ -1608,6 +1635,26 @@ export class NegotiationService {
           "Proposal revision limit reached",
         );
       if (n.activeProposalId) {
+        // A plain request for the exact existing time should keep all approvals.
+        if (
+          (n.status === "CONFIRMED" || n.status === "AWAITING_APPROVAL") &&
+          Object.keys(input.constraints).length === 0 &&
+          /^(?:please\s+)?(?:move|reschedule)\s+(?:it|the (?:plan|meetup))\s+(?:to|at)\s+\d{1,2}(?::[0-5]\d)?\s*(?:[ap]\.?m\.?)?\s*(?:kst)?[.!?]?$/iu.test(
+            instruction,
+          )
+        ) {
+          const [proposal] = await tx
+            .select()
+            .from(s.proposals)
+            .where(eq(s.proposals.id, n.activeProposalId));
+          const start = proposal?.plan.start;
+          const requested = specificTimeChange(instruction, start);
+          if (start && requested && Date.parse(requested) === Date.parse(start))
+            throw new DomainError(
+              "CONFLICT",
+              "The plan is already at that time.",
+            );
+        }
         await tx
           .delete(s.approvals)
           .where(eq(s.approvals.proposalId, n.activeProposalId));
@@ -1639,7 +1686,7 @@ export class NegotiationService {
       // A human instruction is data, auditable and delivered to their own Scout on its next turn.
       await this.event(tx, n.id, "REVISION_REQUESTED", {
         userId,
-        instruction: input.instruction,
+        instruction,
         constraints: input.constraints,
         requestId: input.requestId,
         startTurn: n.turn + 1,

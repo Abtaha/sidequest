@@ -1338,3 +1338,241 @@ it("grounds Scout chat in the user's own and shared plans without including outs
   });
   expect((await service.load(own.n.id)).n.status).toBe("CONFIRMED");
 });
+
+it.each(["blank", "unchanged time"] as const)(
+  "keeps a confirmed plan when a revision is %s",
+  async (variation) => {
+    const decision = await agree();
+    for (const participant of [a, b, c])
+      await service.approve(participant, { ...decision, approved: true });
+    const before = (await service.load(n.id)).n;
+    const clock = new Intl.DateTimeFormat("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZone: "Asia/Seoul",
+    }).format(new Date(plan.start));
+    await expect(
+      service.revise(b, {
+        negotiationId: n.id,
+        constraints: {},
+        requestId: randomUUID(),
+        instruction:
+          variation === "blank"
+            ? " \t\n　 "
+            : `Please move it to ${clock} KST.`,
+      }),
+    ).rejects.toMatchObject({
+      code: variation === "blank" ? "BAD_REQUEST" : "CONFLICT",
+    });
+    expect((await service.load(n.id)).n).toEqual(before);
+    const approvals = await f.db
+      .select()
+      .from(s.approvals)
+      .where(eq(s.approvals.proposalId, decision.proposalId));
+    expect(approvals).toHaveLength(3);
+  },
+);
+
+it("rejects stale editors and treats revision identifiers as exact retries", async () => {
+  await agree();
+  const before = (await service.load(n.id)).n;
+  const edit = {
+    negotiationId: n.id,
+    constraints: {},
+    requestId: randomUUID(),
+    instruction: "보드게임 대신 영화 🎬\nBudget under ₩10,000.",
+    expectedTurn: before.turn,
+  };
+  const revised = await service.revise(b, edit);
+  expect((await service.revise(b, edit)).turn).toBe(revised.turn);
+  await expect(
+    service.revise(b, { ...edit, instruction: "Pick a café instead" }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(service.revise(a, edit)).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
+  await expect(
+    service.revise(a, { ...edit, requestId: randomUUID() }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  const events = await f.db
+    .select()
+    .from(s.negotiationEvents)
+    .where(
+      and(
+        eq(s.negotiationEvents.negotiationId, n.id),
+        eq(s.negotiationEvents.type, "REVISION_REQUESTED"),
+      ),
+    );
+  expect(events.map((row) => row.detail.instruction)).toEqual([
+    edit.instruction,
+  ]);
+});
+
+it.each(Array.from({ length: 12 }, (_, i) => i + 101))(
+  "preserves approval and recovery invariants through 16 actions with seed %i",
+  async (seed) => {
+    let rng = seed;
+    const next = (limit: number) => {
+      rng ^= rng << 13;
+      rng ^= rng >>> 17;
+      rng ^= rng << 5;
+      return (rng >>> 0) % limit;
+    };
+    let decision = await agree();
+    let round = 1;
+    let state = "AWAITING_APPROVAL";
+    let active: string | null = decision.proposalId;
+    const approvals = new Set<string>();
+    const users = [a, b, c];
+    for (let i = 0; i < 16; i++) {
+      const actor = users[next(users.length)]!;
+      switch (next(7)) {
+        case 0:
+        case 1:
+          if (state === "AWAITING_APPROVAL" || state === "CONFIRMED") {
+            await service.approve(actor, { ...decision, approved: true });
+            approvals.add(actor);
+            if (approvals.size === users.length) state = "CONFIRMED";
+          } else {
+            await expect(
+              service.approve(actor, { ...decision, approved: true }),
+            ).rejects.toMatchObject({ code: "CONFLICT" });
+          }
+          break;
+        case 2:
+          await expect(
+            service.approve(actor, {
+              ...decision,
+              approved: true,
+              hash: "0".repeat(64),
+            }),
+          ).rejects.toMatchObject({ code: "CONFLICT" });
+          break;
+        case 3:
+          if (state === "AWAITING_APPROVAL") {
+            await service.approve(actor, { ...decision, approved: false });
+            approvals.delete(actor);
+            state = "FAILED";
+          } else {
+            await expect(
+              service.approve(actor, { ...decision, approved: false }),
+            ).rejects.toMatchObject({ code: "CONFLICT" });
+          }
+          break;
+        case 4: {
+          const expectedTurn = (await service.load(n.id)).n.turn;
+          const edit = {
+            negotiationId: n.id,
+            requestId: randomUUID(),
+            constraints: {},
+            instruction: "Please find another time.",
+            expectedTurn,
+          };
+          if (round < 3) {
+            const result = await service.revise(actor, edit);
+            expect((await service.revise(actor, edit)).turn).toBe(result.turn);
+            expect(result.turn).toBe(expectedTurn + 1);
+            state = "NEGOTIATING";
+            active = null;
+            approvals.clear();
+          } else {
+            await expect(service.revise(actor, edit)).rejects.toMatchObject({
+              code: "PRECONDITION_FAILED",
+            });
+          }
+          break;
+        }
+        case 5:
+          if (state === "NEGOTIATING") {
+            const minutes = round * 10 * 60_000;
+            const replacement = {
+              ...plan,
+              start: new Date(Date.parse(plan.start) + minutes).toISOString(),
+              end: new Date(Date.parse(plan.end) + minutes).toISOString(),
+            };
+            await apply(
+              a,
+              action("PROPOSE", b, "Different available slot", {
+                plan: replacement,
+              }),
+            );
+            const hash = proposalHash(replacement);
+            for (const user of users)
+              await apply(
+                user,
+                action("ACCEPT", user === a ? b : a, "It fits", {
+                  proposalHash: hash,
+                }),
+              );
+            active = (await service.load(n.id)).n.activeProposalId!;
+            decision = { negotiationId: n.id, proposalId: active, hash };
+            state = "AWAITING_APPROVAL";
+            round++;
+          }
+          break;
+        case 6:
+          // An exhausted scripted model deterministically fails a live run.
+          if (state === "NEGOTIATING") {
+            const interrupted = await service.run(actor, n.id);
+            expect(interrupted.failure).toBe("MODEL_OR_CONTEXT_FAILURE");
+            state = "FAILED";
+          }
+          break;
+      }
+      const latest = (await service.load(n.id)).n;
+      expect(latest).toMatchObject({
+        status: state,
+        activeProposalId: active,
+        round,
+      });
+      const votes = await f.db
+        .select()
+        .from(s.approvals)
+        .where(eq(s.approvals.proposalId, decision.proposalId));
+      expect(
+        votes
+          .filter((vote) => vote.approved)
+          .map((vote) => vote.userId)
+          .sort(),
+      ).toEqual([...approvals].sort());
+    }
+    const history = await f.db
+      .select()
+      .from(s.negotiationEvents)
+      .where(
+        and(
+          eq(s.negotiationEvents.negotiationId, n.id),
+          eq(s.negotiationEvents.type, "HUMAN_APPROVED"),
+        ),
+      );
+    const confirmations = history.filter(
+      (event) => event.detail.status === "CONFIRMED",
+    );
+    expect(
+      new Set(confirmations.map((event) => event.detail.version)).size,
+    ).toBe(confirmations.length);
+  },
+);
+
+it("treats a legacy cancelled negotiation as terminal on resume, revise, and approval", async () => {
+  const decision = await agree();
+  await f.db
+    .update(s.negotiations)
+    .set({ status: "CANCELLED" })
+    .where(eq(s.negotiations.id, n.id));
+  await expect(
+    service.revise(b, {
+      negotiationId: n.id,
+      requestId: randomUUID(),
+      instruction: "Change this plan",
+      constraints: {},
+    }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(
+    service.approve(c, { ...decision, approved: true }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(service.run(a, n.id)).resolves.toMatchObject({
+    status: "CANCELLED",
+  });
+});
