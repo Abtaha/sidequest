@@ -40,7 +40,12 @@ export function PlansView({
     ({ status }) => status === "FAILED" || status === "CANCELLED",
   );
   const awaitingApproval = negotiations.filter(
-    ({ status, hasProposal }) => hasProposal && status in pendingStatuses,
+    ({ status }) => status === "AWAITING_APPROVAL",
+  );
+  const inProgress = negotiations.filter(
+    ({ status, failure, hasRevision }) =>
+      (status !== "AWAITING_APPROVAL" && status in pendingStatuses) ||
+      (hasRevision && status === "FAILED" && failure !== "HUMAN_REJECTED"),
   );
 
   return (
@@ -195,6 +200,39 @@ export function PlansView({
                 </p>
               )}
             </section>
+            {inProgress.length > 0 && (
+              <section
+                aria-labelledby="planning-in-progress"
+                className="space-y-4"
+              >
+                <h2
+                  id="planning-in-progress"
+                  className="text-xl font-semibold tracking-[-0.03em]"
+                >
+                  Planning In Progress
+                </h2>
+                {inProgress.map((item) => (
+                  <Button
+                    design
+                    type="button"
+                    key={item.id}
+                    onClick={() => onNegotiation(item.id)}
+                    className="flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#dfe2da] bg-white p-5 text-left hover:bg-[#f7f8f4]"
+                  >
+                    <span className="min-w-0 font-semibold break-words">
+                      {item.title}
+                    </span>
+                    <span className="rounded-full bg-[#eef2e8] px-2.5 py-1 text-xs font-semibold text-[#315c3e]">
+                      {item.status === "FAILED"
+                        ? "Revision needs attention"
+                        : item.hasRevision && item.status === "NEGOTIATING"
+                          ? "Revision in progress"
+                          : pendingStatuses[item.status]}
+                    </span>
+                  </Button>
+                ))}
+              </section>
+            )}
           </div>
         )}
         <aside className="h-fit rounded-[24px] bg-[#244a36] p-6 text-white">

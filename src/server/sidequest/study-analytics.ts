@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { after } from "next/server";
 import { negotiationEvents } from "../db/schema";
@@ -86,24 +87,53 @@ function capture(
 }
 async function send(settings: Config, batch: Capture[]) {
   if (!batch.length) return;
-  const response = await fetch(settings.url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_key: settings.token, batch }),
-    signal: AbortSignal.timeout(4_000),
-  });
-  if (!response.ok) throw new Error("PostHog capture failed");
-  await response.body?.cancel();
+  const body = JSON.stringify({ api_key: settings.token, batch });
+  const retryDelays = [250, 750];
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(settings.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      signal: AbortSignal.timeout(2_500),
+    }).catch(() => undefined);
+    await response?.body?.cancel().catch(() => undefined);
+    if (response?.ok) return;
+
+    const status = response?.status;
+    const transient =
+      status === undefined || status === 408 || status === 429 || status >= 500;
+    const retryDelay = retryDelays[attempt];
+    const retryAfter = response?.headers.get("retry-after");
+    const retryAfterMs = retryAfter
+      ? /^\d+$/.test(retryAfter)
+        ? Number(retryAfter) * 1000
+        : Date.parse(retryAfter) - Date.now()
+      : 0;
+    if (!transient || retryDelay === undefined || retryAfterMs > 1500)
+      throw new CaptureError(status);
+    await delay(Math.max(retryDelay, retryAfterMs || 0));
+  }
 }
+
+class CaptureError extends Error {
+  constructor(readonly status?: number) {
+    super("PostHog capture failed");
+  }
+}
+
 function enqueue(work: (settings: Config) => Promise<void>) {
   const settings = config();
   if (!settings) return;
   after(async () => {
     try {
       await work(settings);
-    } catch {
-      // Analytics should not interfere with a planning or account action.
-      console.warn("SideQuest study analytics delivery failed");
+    } catch (error) {
+      console.warn("SideQuest study analytics delivery failed", {
+        reason:
+          error instanceof CaptureError
+            ? (error.status ?? "network_or_timeout")
+            : "audit_read_or_write",
+      });
     }
   });
 }

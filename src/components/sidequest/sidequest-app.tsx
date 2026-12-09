@@ -360,16 +360,25 @@ export default function SideQuestApp({
           <PlansView
             plans={confirmed}
             negotiations={(quests.data ?? []).flatMap(
-              ({ negotiation, proposal, sidequest }) => {
+              ({
+                negotiation,
+                proposal,
+                previousProposalTitle,
+                sidequest,
+                hasRevision,
+              }) => {
                 if (!negotiation || negotiation.status === "CONFIRMED")
                   return [];
                 return [
                   {
                     id: negotiation.id,
-                    title: proposal?.activitySnapshot.title ?? sidequest.intent,
+                    title:
+                      proposal?.activitySnapshot.title ??
+                      previousProposalTitle ??
+                      sidequest.intent,
                     status: negotiation.status,
                     failure: negotiation.failure,
-                    hasProposal: proposal !== null,
+                    hasRevision,
                   },
                 ];
               },

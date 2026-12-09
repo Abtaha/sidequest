@@ -87,7 +87,7 @@ export interface PlansProps {
     title: string;
     status: string;
     failure: string | null;
-    hasProposal: boolean;
+    hasRevision: boolean;
   }[];
   onNegotiation: (id: string) => void;
   onDiscover: () => void;

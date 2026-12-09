@@ -39,6 +39,7 @@ export function ScoutPlanCard({
   const proposal = plan.proposals.find(
     (item) => item.id === plan.activeProposalId,
   );
+  const displayedProposal = proposal ?? plan.proposals[0];
   const approved = plan.approvals.some(
     (vote) => vote.approved && vote.userId === userId,
   );
@@ -88,21 +89,22 @@ export function ScoutPlanCard({
                   ? "Plan cancelled"
                   : "Scout is checking what works for the group…"}
       </p>
-      {proposal && (
+      {displayedProposal && (
         <>
           <h3 className="mt-1 text-lg font-semibold">
-            {proposal.activitySnapshot.title}
+            {displayedProposal.activitySnapshot.title}
           </h3>
           <p className="mt-1 text-sm">
-            {proposal.plan.start &&
-              new Date(proposal.plan.start).toLocaleString(undefined, {
+            {!proposal && "Previous proposal · "}
+            {displayedProposal.plan.start &&
+              new Date(displayedProposal.plan.start).toLocaleString(undefined, {
                 dateStyle: "medium",
                 timeStyle: "short",
               })}
             {" · "}
-            {proposal.activitySnapshot.location}
+            {displayedProposal.activitySnapshot.location}
             {" · ₩"}
-            {proposal.activitySnapshot.cost.toLocaleString()}/person
+            {displayedProposal.activitySnapshot.cost.toLocaleString()}/person
           </p>
         </>
       )}

@@ -68,8 +68,9 @@ export function NegotiationPanel({
     signature: string;
     requestId: string;
   } | null>(null);
-  const n = detail.data,
-    proposal = n?.proposals.find((p) => p.id === n.activeProposalId);
+  const n = detail.data;
+  const activeProposal = n?.proposals.find((p) => p.id === n.activeProposalId);
+  const proposal = activeProposal ?? n?.proposals[0];
   const names = new Map(
     n?.participantNames.map((person) => [person.id, person.name]) ?? [],
   );
@@ -78,13 +79,13 @@ export function NegotiationPanel({
   );
   const busy = approve.isPending || reject.isPending || revise.isPending;
   async function decide(approved: boolean) {
-    if (!proposal) return;
+    if (!activeProposal) return;
     setError("");
     try {
       const input = {
         negotiationId: id,
-        proposalId: proposal.id,
-        hash: proposal.hash,
+        proposalId: activeProposal.id,
+        hash: activeProposal.hash,
       };
       if (approved) await approve.mutateAsync(input);
       else await reject.mutateAsync(input);
@@ -123,7 +124,7 @@ export function NegotiationPanel({
     if (revisionRequest.current?.signature !== signature)
       revisionRequest.current = { signature, requestId: crypto.randomUUID() };
     try {
-      await revise.mutateAsync({
+      const result = await revise.mutateAsync({
         negotiationId: id,
         instruction,
         constraints,
@@ -131,8 +132,10 @@ export function NegotiationPanel({
       });
       revisionRequest.current = null;
       setInstruction("");
-      await utils.sidequest.invalidate();
-      onRun(id);
+      setStart("");
+      setEnd("");
+      void utils.sidequest.invalidate();
+      if (["DISCOVERING", "NEGOTIATING"].includes(result.status)) onRun(id);
     } catch (error) {
       setError(
         error instanceof Error
@@ -194,7 +197,8 @@ export function NegotiationPanel({
             {proposal && (
               <section className="mt-6 rounded-2xl border bg-white p-5">
                 <p className="text-xs font-semibold text-[#627067] uppercase">
-                  Proposal v{proposal.version}
+                  {activeProposal ? "Proposal" : "Previous proposal"} v
+                  {proposal.version}
                 </p>
                 <h2 className="mt-2 text-xl font-semibold">
                   {proposal.activitySnapshot.title}
@@ -234,12 +238,18 @@ export function NegotiationPanel({
                     .map((person) => names.get(person) ?? "Participant")
                     .join(", ")}
                 </p>
-                <p className="mt-4 text-sm text-[#627067]">
-                  {n.approvals.filter((a) => a.approved).length} of{" "}
-                  {n.participants.length} humans have approved this version.
-                  Agent agreement alone never confirms your participation.
-                </p>
-                {n.status === "AWAITING_APPROVAL" && (
+                {activeProposal ? (
+                  <p className="mt-4 text-sm text-[#627067]">
+                    {n.approvals.filter((a) => a.approved).length} of{" "}
+                    {n.participants.length} humans have approved this version.
+                    Agent agreement alone never confirms your participation.
+                  </p>
+                ) : (
+                  <p className="mt-4 text-sm text-[#627067]">
+                    The revision needs a new proposal and fresh approvals.
+                  </p>
+                )}
+                {activeProposal && n.status === "AWAITING_APPROVAL" && (
                   <div className="mt-4 flex flex-wrap gap-3">
                     <Button
                       design
@@ -261,7 +271,7 @@ export function NegotiationPanel({
                     </Button>
                   </div>
                 )}
-                {n.status === "CONFIRMED" && (
+                {activeProposal && n.status === "CONFIRMED" && (
                   <p className="mt-4 font-semibold text-[#315c3e]">
                     Confirmed by every participant.
                   </p>

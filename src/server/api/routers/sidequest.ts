@@ -1,6 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, desc, or, sql, gt, inArray, gte, ne } from "drizzle-orm";
+import {
+  and,
+  eq,
+  desc,
+  or,
+  sql,
+  gt,
+  inArray,
+  gte,
+  ne,
+  isNull,
+} from "drizzle-orm";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { createTRPCRouter, protectedProcedure } from "../trpc";
@@ -505,6 +516,11 @@ export const sidequestRouter = createTRPCRouter({
         sidequest: s.sidequests,
         negotiation: s.negotiations,
         proposal: s.proposals,
+        hasRevision: sql<boolean>`exists (
+          select 1 from ${s.negotiationEvents}
+          where ${s.negotiationEvents.negotiationId} = ${s.negotiations.id}
+            and ${s.negotiationEvents.type} = 'REVISION_REQUESTED'
+        )`,
       })
       .from(s.sidequests)
       .leftJoin(
@@ -517,7 +533,14 @@ export const sidequestRouter = createTRPCRouter({
       )
       .leftJoin(
         s.proposals,
-        eq(s.proposals.id, s.negotiations.activeProposalId),
+        or(
+          eq(s.proposals.id, s.negotiations.activeProposalId),
+          and(
+            isNull(s.negotiations.activeProposalId),
+            eq(s.proposals.negotiationId, s.negotiations.id),
+            eq(s.proposals.version, s.negotiations.round),
+          ),
+        ),
       )
       .where(
         or(
@@ -527,10 +550,18 @@ export const sidequestRouter = createTRPCRouter({
       )
       .orderBy(desc(s.sidequests.createdAt))
       .limit(100);
-    return rows.map((row) => ({
-      ...row,
-      negotiation: row.negotiation ? publicState(row.negotiation) : null,
-      proposal: row.proposal ? publicProposal(row.proposal) : null,
+    return rows.map(({ sidequest, negotiation, proposal, hasRevision }) => ({
+      sidequest,
+      negotiation: negotiation ? publicState(negotiation) : null,
+      proposal:
+        proposal && negotiation?.activeProposalId
+          ? publicProposal(proposal)
+          : null,
+      previousProposalTitle:
+        proposal && !negotiation?.activeProposalId
+          ? activityLabels(proposal.activitySnapshot).title
+          : null,
+      hasRevision,
     }));
   }),
   get: p.input(idInput).query(async ({ ctx, input }) => {

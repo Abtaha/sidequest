@@ -31,7 +31,9 @@ it("retries committed audit records with stable identities and sends only study 
   vi.stubEnv("POSTHOG_STUDY_ID", "course-pilot");
   const fetch = vi
     .fn<typeof globalThis.fetch>()
+    .mockImplementationOnce(async () => new Response(null, { status: 401 }))
     .mockImplementationOnce(async () => new Response(null, { status: 503 }))
+    .mockRejectedValueOnce(new TypeError("network unavailable"))
     .mockImplementation(async () => new Response(null, { status: 200 }));
   vi.stubGlobal("fetch", fetch);
   const fixture = await database();
@@ -112,11 +114,13 @@ it("retries committed audit records with stable identities and sends only study 
     await deferred.shift()?.();
     publishNegotiation(fixture.db, current.id);
     await deferred.shift()?.();
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(4);
     const bodies = fetch.mock.calls.map(([, init]) =>
       z.string().parse(init?.body),
     );
     expect(bodies[0]).toBe(bodies[1]);
+    expect(bodies[1]).toBe(bodies[2]);
+    expect(bodies[2]).toBe(bodies[3]);
     const payload = z
       .object({
         batch: z.array(

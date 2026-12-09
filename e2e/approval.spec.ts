@@ -255,6 +255,51 @@ test("participants approve independently, revise and decline while another accou
     ).toBeVisible();
     const start = new Date(+new Date(initial.start) + 3_600_000).toISOString(),
       end = new Date(+new Date(initial.end) + 3_600_000).toISOString();
+    // Losing the resume request must leave a plan both participants can find
+    // after reconnecting, with the old version visible for reference only.
+    await pageA.route("**/api/trpc/sidequest.resumeNegotiation**", (route) =>
+      route.abort(),
+    );
+    await details
+      .getByLabel("Your instruction")
+      .fill("Please move one hour later");
+    await details
+      .getByRole("button", { name: "Send revision to Scouts" })
+      .click();
+    await expect(details.getByText("Previous proposal v1")).toBeVisible();
+    const openRevision = async (page: typeof pageA, status: string) => {
+      await page.reload();
+      await page
+        .getByRole("button", { name: "Plans", exact: true })
+        .first()
+        .click();
+      const row = page
+        .getByRole("region", { name: "Planning In Progress" })
+        .getByRole("button")
+        .filter({ hasText: activityTitle });
+      await expect(row.getByText(status, { exact: true })).toBeVisible();
+      await row.click();
+      const panel = page.getByRole("dialog");
+      await expect(panel.getByText("Previous proposal v1")).toBeVisible();
+      await expect(
+        panel.getByText(activityTitle, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        panel.getByRole("button", {
+          name: /Approve proposal|Decline proposal/,
+        }),
+      ).toHaveCount(0);
+      await expect(
+        panel.getByText("Confirmed by every participant."),
+      ).toHaveCount(0);
+    };
+    for (const page of pages) await openRevision(page, "Revision in progress");
+    await pageA.unroute("**/api/trpc/sidequest.resumeNegotiation**");
+    const failed = await service.run(a, n.id); // Exhausted scripted replies simulate a failed model call.
+    expect(failed.failure).toBe("MODEL_OR_CONTEXT_FAILURE");
+    for (const page of pages)
+      await openRevision(page, "Revision needs attention");
+
     await service.revise(a, {
       negotiationId: n.id,
       requestId: randomUUID(),
